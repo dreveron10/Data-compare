@@ -12,6 +12,8 @@ export interface OvRange { label: string; t0: number; t1: number }
 export interface OvOpen {
   /** identifies the flight, so its alignment is remembered */
   key: string;
+  /** the flight's name, shown beside the title */
+  name: string;
   sources: OvSource[];
   /** events of the main flight, seconds after liftoff */
   marks: OvMark[];
@@ -107,7 +109,7 @@ export class OverlayView {
     this.root.innerHTML = `
       <div class="ov-head">
         <div>
-          <h3 id="ov-title">Overlay</h3>
+          <h3 id="ov-title">Overlay <span class="ov-flight">${escapeHtml(o.name)}</span></h3>
           <p class="muted small ov-lead">Every trace on one time base. Move a trace until its difference line sits flat on zero.</p>
         </div>
         <button class="btn small-btn" data-ov="close">Close</button>

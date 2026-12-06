@@ -104,3 +104,23 @@ test("overlay: traces line up and the score follows the controls", async ({ page
   await page.locator(".ov-src", { hasText: "GPS" }).locator("[data-adjust]").click();
   await expect(page.locator(".ov-src", { hasText: "GPS" }).locator('input[type="number"][data-f="shift"]')).toHaveValue(shift);
 });
+
+test("flight bar names the flight and marks which data it has", async ({ page }) => {
+  await openSample(page);
+  const bar = page.locator("#flight-bar");
+  await expect(bar.locator(".fb-name")).toHaveText("Sample: bullet bill");
+  await expect(bar.locator(".fb-state")).toHaveText("Sample");
+  await expect(bar.locator(".fb-count")).toHaveText("5 of 7 data sources loaded");
+  await expect(bar.locator('.fb-chip.has[data-fb="hr"]')).toBeVisible();
+  await expect(bar.locator('.fb-chip.miss[data-fb="easymini"]')).toBeVisible();
+  // a missing source says what is lost and offers to add the file
+  await bar.locator('[data-fb="easymini"]').click();
+  await expect(bar.locator("#fb-detail")).toContainText("No second altimeter");
+  await expect(bar.locator('[data-fb-add="easymini"]')).toBeVisible();
+  // a sim loaded as a comparison fills its marker; saving renames the flight
+  await page.click("#cmp-sample");
+  await expect(bar.locator('.fb-chip.has[data-fb="sim"], .fb-chip.has[data-fb="other"]')).toHaveCount(1, { timeout: 60_000 });
+  await save(page, "Bar test");
+  await expect(bar.locator(".fb-name")).toHaveText("Bar test");
+  await expect(bar.locator(".fb-state")).toHaveText("Saved");
+});

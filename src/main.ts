@@ -35,11 +35,12 @@ import { isGenericAlt, parseGenericAlt } from "./parsers/genericAlt";
 import { isAltosEeprom, parseAltosEeprom } from "./parsers/altosEeprom";
 import { OverlayView, type OvOpen } from "./overlayView";
 import type { OvSource } from "./overlay";
+import { clockText, fileKind, flightBarHtml, mergeFiles, SOURCE_ORDER, type SourceKey, type SourceMark } from "./flightBar";
 import { isGpsLog, isGpsSummary, parseGpsLog } from "./parsers/featherweightGps";
 import { gpsOnlyHtml } from "./gpsOnly";
 import { gFromMaterial, parseOrk } from "./parsers/ork";
 import { canopySwing } from "./swing";
-import { redundancy, sameFlight } from "./redundancy";
+import { liftoffClock, redundancy, sameFlight } from "./redundancy";
 import { buildKml } from "./kml";
 import { toCsv } from "./csv";
 import { deployStrip } from "./deployStrip";
@@ -145,12 +146,16 @@ $("sat-toggle").addEventListener("click", () => {
 
 // ---------- loading ----------
 let currentEntryName: string | undefined;
+/** set when the open flight is a built-in sample; pendingSample carries it into the next load */
+let currentSample: string | undefined;
+let pendingSample: string | undefined;
 async function loadFiles(files: InFile[], entryId?: string, entryName?: string) {
   const warn: string[] = [];
   // Altus Metrum logs (Easy Mini) in the same set fly along as comparisons
   const eeproms = files.filter(isEeprom);
   const brFiles = eeproms.length ? files.filter((f) => !isEeprom(f)) : files;
   let opened = false;
+  const sample = pendingSample;
   setLoading("Reading flight files");
   try {
     const res = await loadAndAnalyze(brFiles);
@@ -165,6 +170,8 @@ async function loadFiles(files: InFile[], entryId?: string, entryName?: string) 
     lastFiles = files;
     currentEntryId = entryId;
     currentEntryName = entryName;
+    currentSample = entryId ? undefined : sample;
+    fbOpen = null;
     if (!entryId) recovery = loadDefaultRecovery();
     $("save-open").hidden = false;
     $("report-open").hidden = false;
@@ -177,6 +184,7 @@ async function loadFiles(files: InFile[], entryId?: string, entryName?: string) 
     warn.unshift((e as Error).message);
   } finally {
     setLoading(null);
+    pendingSample = undefined;
   }
   if (opened) for (const e of eeproms) await loadCompare([e], true);
   showWarnings(warn);
@@ -331,6 +339,7 @@ function applyCompare() {
   replay.setCompare(cmps);
   renderCompare();
   renderSL();
+  renderFlightBar();
   seek(t);
 }
 
@@ -450,11 +459,13 @@ function renderCompare() {
   $("cmp-notes").innerHTML = notes.map((n) => `<div>${escapeHtml(n)}</div>`).join("");
 }
 
-async function loadSample(sn: string) {
+async function loadSample(sn: string, label = `Sample ${sn}`) {
   setBusy(true);
   setLoading("Downloading sample flight");
   try {
-    await loadFiles(await fetchSample(sn));
+    const files = await fetchSample(sn);
+    pendingSample = label;
+    await loadFiles(files);
   } finally {
     setBusy(false);
   }
@@ -510,11 +521,116 @@ function showFlight() {
   pause();
   seek(Math.max(A.tStart, -1));
 }
+/** date and liftoff time of the open flight, e.g. "Dec 6, 2026, 9:37 AM" */
+function flightWhen(): string {
+  if (!flight) return "";
+  const fdate = flightDate();
+  const day = fdate ? new Date(fdate + "T12:00:00").toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+  // the Blue Raven clock is local time at the pad, but only trusted when its date matches the GPS date
+  const g = flight.gps;
+  const brClock = A && (!g || flight.lr?.date === fdate) ? liftoffClock(flight, A) : null;
+  const time = brClock !== null ? clockText(brClock) : g ? new Date(g.launchUtcMs ?? g.launchUnix * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
+  return [day, time].filter(Boolean).join(", ");
+}
+/** the name this flight goes by everywhere: its saved name, the sample's name, or when it flew */
+function flightTitle(): string {
+  if (!flight) return "";
+  return currentEntryName ?? currentSample ?? (flightWhen() || flight.name);
+}
 function showFlightTitle() {
   if (!flight) return;
-  const fdate = flightDate();
+  const when = flightWhen(), title = flightTitle();
+  $("flight-name").textContent = title === when || !when ? title : `${title}, ${when}`;
+  renderFlightBar();
+}
+
+// ---------- flight bar: which flight is open and which data it has ----------
+let fbOpen: SourceKey | null = null;
+function flightSources(): SourceMark[] {
+  if (!flight) return [];
+  const names = (k: string) => lastFiles.filter((f) => { const kind = fileKind(f); return kind === k || (k === "gps" && kind === "gps-summary"); }).map((f) => f.name);
+  const rate = (t: ArrayLike<number> | undefined) => (t && t.length > 1 ? `${t.length.toLocaleString()} samples at ${Math.round((t.length - 1) / (t[t.length - 1] - t[0]))} Hz` : "");
+  const apo = (c: ActiveCompare) => (c.trace.key.apogee != null ? `, apogee ${show(c.trace.key.apogee, "ft")}` : "");
+  const eep = cmps.filter((c) => c.files.some(isEeprom));
+  const sims = cmps.filter((c) => c.trace.kind === "sim");
   const fnum = flight.summary?.raw["Flight number"];
-  $("flight-name").textContent = `${currentEntryName ?? flight.gps?.name ?? flight.name}${fdate ? `, ${new Date(fdate + "T12:00:00").toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}` : ""}${fnum ? `, Blue Raven flight ${fnum}` : ""}`;
+  const info: Record<string, { has: boolean; detail: string; files: string[] }> = {
+    hr: { has: !!flight.hr, detail: rate(flight.hr?.t), files: names("hr") },
+    lr: { has: !!flight.lr, detail: rate(flight.lr?.t), files: names("lr") },
+    summary: { has: !!flight.summary, detail: [flight.summary?.raw["Rocket Name"], fnum ? `flight number ${fnum}` : ""].filter(Boolean).join(", "), files: names("summary") },
+    settings: { has: !!flight.settings, detail: "Channel rules read, and checked against what fired.", files: names("settings") },
+    gps: { has: !!flight.gps, detail: flight.gps ? `${flight.gps.name}, ${flight.gps.n.toLocaleString()} points` : "", files: names("gps") },
+    easymini: { has: eep.length > 0, detail: eep.map((c) => `${c.trace.name}${apo(c)}`).join("; "), files: eep.flatMap((c) => c.files.map((f) => f.name)) },
+    sim: { has: sims.length > 0, detail: sims.map((c) => `${c.trace.name}${apo(c)}`).join("; "), files: sims.flatMap((c) => c.files.map((f) => f.name)) },
+  };
+  const out: SourceMark[] = SOURCE_ORDER.map((o) => ({ ...o, ...info[o.key] }));
+  // anything else being compared (a second Blue Raven, another brand's CSV) shows only when it is there
+  const others = cmps.filter((c) => !eep.includes(c) && !sims.includes(c));
+  if (others.length) out.push({ key: "other", label: others.length === 1 ? others[0].trace.name : `${others.length} other logs`, full: "Other flight logs being compared", group: "", has: true, files: [], detail: others.map((c) => `${c.trace.name}${apo(c)}`).join("; "), missing: "", pick: "another altimeter's CSV" });
+  return out;
+}
+function renderFlightBar() {
+  const el = $("flight-bar");
+  if (!flight || !A) { el.hidden = true; return; }
+  const evT = (k: string) => A!.events.find((e) => e.key === k)?.t;
+  const lift = evT("liftoff"), apoT = evT("apogee"), land = evT("landing");
+  const when = flightWhen(), title = flightTitle();
+  const sn = [flight.name, ...lastFiles.map((f) => f.name)].map((n) => /SN\d+/.exec(n)?.[0]).find(Boolean);
+  const fnum = flight.summary?.raw["Flight number"];
+  const facts = [
+    title !== when ? when : "",
+    apoT !== undefined && flight.lr ? `Apogee ${show(A.altSmooth[indexAt(flight.lr.t, apoT)], "ft")}` : "",
+    lift !== undefined && land !== undefined ? `${(land - lift).toFixed(1)} s flight` : "",
+    `Blue Raven${sn ? ` ${sn}` : ""}${fnum ? `, flight ${fnum}` : ""}`,
+  ].filter(Boolean);
+  el.innerHTML = flightBarHtml({ name: title, state: currentEntryId ? "saved" : currentSample ? "sample" : "unsaved", facts, sources: flightSources() }, fbOpen);
+  el.hidden = false;
+}
+$("flight-bar").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>("button");
+  if (!b) return;
+  if (b.dataset.fb) {
+    fbOpen = fbOpen === b.dataset.fb ? null : (b.dataset.fb as SourceKey);
+    renderFlightBar();
+    $("flight-bar").querySelector<HTMLElement>(`[data-fb="${b.dataset.fb}"]`)?.focus();
+  } else if (b.dataset.fbClose !== undefined) {
+    const was = fbOpen;
+    fbOpen = null;
+    renderFlightBar();
+    $("flight-bar").querySelector<HTMLElement>(`[data-fb="${was}"]`)?.focus();
+  } else if (b.dataset.fbAdd) {
+    $<HTMLInputElement>("fb-add").click();
+  }
+});
+$<HTMLInputElement>("fb-add").addEventListener("change", async (e) => {
+  const inp = e.target as HTMLInputElement;
+  if (inp.files?.length) await addToFlight(await readList(inp.files));
+  inp.value = "";
+});
+/** add files to the open flight (or replace the same kind) without losing what is already loaded */
+async function addToFlight(files: InFile[]) {
+  if (!flight || !files.length) return;
+  fbOpen = null;
+  const isCmp = (f: InFile) => isEeprom(f) || (!!f.text && isOpenRocket(f.text));
+  if (files.every(isCmp)) {
+    for (const f of files) {
+      if (isEeprom(f)) {
+        // a new Easy Mini log takes the place of the one already there
+        const old = cmps.filter((c) => c.files.some(isEeprom));
+        dropCompareFiles(old);
+        cmps = cmps.filter((c) => !old.includes(c));
+      }
+      await loadCompare([f]);
+    }
+    return;
+  }
+  const unknown = files.filter((f) => fileKind(f) === "unknown");
+  if (unknown.length === files.length) { showWarnings([`${unknown.map((f) => f.name).join(", ")}: not a Blue Raven, GPS, Easy Mini or OpenRocket file.`]); return; }
+  // the flight is read again with the new files; sims are put back afterwards
+  const sims = cmps.filter((c) => c.trace.kind === "sim" && c.files.length).map((c) => c.files);
+  pendingSample = currentSample;
+  await loadFiles(mergeFiles(lastFiles, files.filter((f) => !isCmp(f))), currentEntryId, currentEntryName);
+  for (const fs of [...sims, ...files.filter((f) => !isEeprom(f) && isCmp(f)).map((f) => [f])]) await loadCompare(fs, true);
 }
 
 function fmt(v: number | null | undefined, unit: string) {
@@ -1717,7 +1833,7 @@ document.querySelectorAll<HTMLButtonElement>("[data-cam]").forEach((b) =>
 );
 replay.onCameraMode = (mode) => document.querySelectorAll("[data-cam]").forEach((x) => x.classList.toggle("active", (x as HTMLElement).dataset.cam === mode));
 document.querySelectorAll<HTMLButtonElement>("[data-sample]").forEach((b) =>
-  b.addEventListener("click", () => loadSample(b.dataset.sample!)),
+  b.addEventListener("click", () => loadSample(b.dataset.sample!, (b.textContent ?? "").trim() || undefined)),
 );
 for (const id of ["file-input", "file-input-2"]) {
   const inp = $<HTMLInputElement>(id);
@@ -1880,7 +1996,7 @@ function overlayData(): OvOpen | null {
   if (main !== undefined) ranges.push({ label: "Main", t0: main - 3, t1: main + 7 });
   if (land !== undefined) ranges.push({ label: "Landing", t0: land - 8, t1: Math.min(t1, land + 4) });
   const marks = A.events.filter((e) => e.key !== "apogee_det").map((e) => ({ label: e.label, t: e.t - lift, color: e.color })).filter((m) => m.t >= t0 && m.t <= t1);
-  return { key: `${flight.name}|${flightDate()}`, sources, marks, ranges, t0, t1 };
+  return { key: `${flight.name}|${flightDate()}`, name: flightTitle(), sources, marks, ranges, t0, t1 };
 }
 $("ov-open").addEventListener("click", () => {
   const d = overlayData();
@@ -1891,6 +2007,7 @@ $("ov-open").addEventListener("click", () => {
 ovDlg.addEventListener("close", () => overlay.hide());
 onThemeChange(() => overlay.redraw());
 onUnitsChange(() => overlay.redraw());
+onUnitsChange(() => renderFlightBar());
 function rerenderForDisplay() {
   renderUnitsToggle();
   if (!A || !flight) return;
