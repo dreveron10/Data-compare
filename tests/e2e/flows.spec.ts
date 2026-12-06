@@ -70,3 +70,37 @@ test("comparison CSV and the same-rocket toggle", async ({ page }) => {
   expect(csv).toContain("Student Launch checks");
   expect(csv).toContain("Altimeter agreement with BlRv_SN1742");
 });
+
+test("overlay: traces line up and the score follows the controls", async ({ page }) => {
+  await openSample(page);
+  await page.click("#cmp-sample");
+  await expect(page.locator("#cmp-summary > p")).toHaveCount(1, { timeout: 60_000 });
+  await page.click("#ov-open");
+  await expect(page.locator("#ov-main canvas")).toBeVisible();
+  await expect(page.locator("#ov-diff canvas")).toBeVisible();
+  // Blue Raven baro (reference), the comparison flight, GPS and the inertial trace
+  await expect(page.locator(".ov-src")).toHaveCount(4);
+  const gps = page.locator(".ov-src", { hasText: "GPS" });
+  const apart = async () => Number((await gps.locator(".ov-score b").textContent())!.replace(/[^\d.]/g, ""));
+  const before = await apart();
+  // a 300 ft offset must show up in the score, and reset must undo it
+  await gps.locator("[data-adjust]").click();
+  await gps.locator('input[type="number"][data-f="offset"]').fill("300");
+  await expect.poll(apart).toBeGreaterThan(before + 100);
+  await expect(gps.locator(".ov-tag")).toHaveText("adjusted");
+  await gps.locator('[data-auto="reset"]').click();
+  await expect.poll(apart).toBeCloseTo(before, 0);
+  // auto-align reports what it moved, and zooming to apogee changes the scored span
+  await page.click('[data-ov="auto-all"]');
+  await expect(page.locator("#ov-status")).toContainText("Shifted to match Blue Raven baro");
+  const span = await page.locator("#ov-span").textContent();
+  await page.locator("[data-range]", { hasText: "Apogee" }).click();
+  await expect(page.locator("#ov-span")).not.toHaveText(span!);
+  // the alignment is remembered for this flight
+  const shift = await gps.locator('input[type="number"][data-f="shift"]').inputValue();
+  await page.click('[data-ov="close"]');
+  await expect(page.locator("#ov-dialog")).toBeHidden();
+  await page.click("#ov-open");
+  await page.locator(".ov-src", { hasText: "GPS" }).locator("[data-adjust]").click();
+  await expect(page.locator(".ov-src", { hasText: "GPS" }).locator('input[type="number"][data-f="shift"]')).toHaveValue(shift);
+});

@@ -32,6 +32,9 @@ import { checkSettings } from "./settingsCheck";
 import { descentPhases, rateVsAltitude } from "./descent";
 import uPlot from "uplot";
 import { isGenericAlt, parseGenericAlt } from "./parsers/genericAlt";
+import { isAltosEeprom, parseAltosEeprom } from "./parsers/altosEeprom";
+import { OverlayView, type OvOpen } from "./overlayView";
+import type { OvSource } from "./overlay";
 import { isGpsLog, isGpsSummary, parseGpsLog } from "./parsers/featherweightGps";
 import { gpsOnlyHtml } from "./gpsOnly";
 import { gFromMaterial, parseOrk } from "./parsers/ork";
@@ -144,9 +147,13 @@ $("sat-toggle").addEventListener("click", () => {
 let currentEntryName: string | undefined;
 async function loadFiles(files: InFile[], entryId?: string, entryName?: string) {
   const warn: string[] = [];
+  // Altus Metrum logs (Easy Mini) in the same set fly along as comparisons
+  const eeproms = files.filter(isEeprom);
+  const brFiles = eeproms.length ? files.filter((f) => !isEeprom(f)) : files;
+  let opened = false;
   setLoading("Reading flight files");
   try {
-    const res = await loadAndAnalyze(files);
+    const res = await loadAndAnalyze(brFiles);
     warn.push(...res.warnings);
     if (!res.flight.lr || !res.analysis) throw new Error("No Blue Raven LR file found. Include the *_LR_*.csv file.");
     gpsOffsetOverride = undefined;
@@ -161,16 +168,20 @@ async function loadFiles(files: InFile[], entryId?: string, entryName?: string) 
     if (!entryId) recovery = loadDefaultRecovery();
     $("save-open").hidden = false;
     $("report-open").hidden = false;
+    $("ov-open").hidden = false;
     $("share-open").hidden = false;
     $("save-open").textContent = entryId ? "Edit saved flight" : "Save flight";
     showFlight();
+    opened = true;
   } catch (e) {
     warn.unshift((e as Error).message);
   } finally {
     setLoading(null);
   }
+  if (opened) for (const e of eeproms) await loadCompare([e], true);
   showWarnings(warn);
 }
+const isEeprom = (f: InFile) => !!f.text && isAltosEeprom(f.text);
 
 type InFile = { name: string; text?: string; buffer?: ArrayBuffer };
 
@@ -219,6 +230,12 @@ async function fromFileList(list: FileList | File[]) {
       return;
     }
   }
+  // an Easy Mini log on its own: a comparison for the open flight
+  if (files.length > 0 && files.every(isEeprom)) {
+    if (!flight) { showWarnings([`${files[0].name} is an Easy Mini log. Open the Blue Raven files with it (or first), and it is overlaid as a comparison.`]); return; }
+    for (const f of files) await loadCompare([f]);
+    return;
+  }
   // another brand of altimeter: it can be compared against a Blue Raven flight, not opened alone
   const notBR = files.length > 0 && files.every((f) => f.text && identifyText(f.text) === "unknown" && !isOpenRocket(f.text) && !isGpsLog(f.text) && !isGpsSummary(f.text) && isGenericAlt(f.text));
   if (notBR) {
@@ -234,16 +251,21 @@ async function fromFileList(list: FileList | File[]) {
   await loadFiles(files);
 }
 
-async function loadCompare(files: InFile[]) {
+async function loadCompare(files: InFile[], withFlight = false) {
   if (!A || !flight) return;
   try {
     const sim = files.find((f) => f.text && isOpenRocket(f.text));
+    const eep = files.find(isEeprom);
     let trace: CompareTrace;
     let cmpSrc: ActiveCompare["src"];
     const brLike = files.some((f) => f.text && identifyText(f.text) !== "unknown");
     const other = !brLike ? files.find((f) => f.text && isGenericAlt(f.text)) : undefined;
     if (sim) {
       trace = traceFromSim(parseOpenRocket(sim.text!, sim.name));
+    } else if (eep) {
+      trace = traceFromAltimeter(parseAltosEeprom(eep.text!, eep.name));
+      // it rides with the flight's own files, so saving the flight keeps it
+      if (!lastFiles.includes(eep)) lastFiles = [...lastFiles, eep];
     } else if (other) {
       trace = traceFromAltimeter(parseGenericAlt(other.text!, other.name));
     } else {
@@ -266,14 +288,14 @@ async function loadCompare(files: InFile[]) {
       }
     }
     // keep at most 3: the oldest drops off
-    if (cmps.length >= MAX_COMPARES) cmps.shift();
+    if (cmps.length >= MAX_COMPARES) dropCompareFiles([cmps.shift()!]);
     const used = new Set(cmps.map((c) => c.color));
     const color = CMP_COLORS.find((c) => !used.has(c)) ?? CMP_COLORS[0];
     // the raw files are only needed to save a sim with the flight; a flight comparison keeps its parsed data instead
-    cmps.push({ id: `${Date.now()}-${Math.random()}`, trace, files: trace.kind === "sim" ? files : [], offset: 0, color, src: cmpSrc });
+    cmps.push({ id: `${Date.now()}-${Math.random()}`, trace, files: trace.kind === "sim" || eep ? files : [], offset: 0, color, src: cmpSrc });
     alignCompares();
     applyCompare();
-    showWarnings(A.warnings);
+    if (!withFlight) showWarnings(A.warnings);
   } catch (e) {
     showWarnings([`Comparison: ${(e as Error).message}`]);
   }
@@ -1733,10 +1755,16 @@ $("cmp-sample").addEventListener("click", async () => {
   setBusy(true);
   try { await loadCompare(await fetchSample("SN1742")); } finally { setBusy(false); }
 });
-$("cmp-clear").addEventListener("click", () => { cmps = []; applyCompare(); });
+/** an Easy Mini log leaves the flight's own files when its comparison is removed */
+function dropCompareFiles(gone: ActiveCompare[]) {
+  const out = new Set(gone.filter((c) => c.trace.kind !== "sim").flatMap((c) => c.files));
+  if (out.size) lastFiles = lastFiles.filter((f) => !out.has(f));
+}
+$("cmp-clear").addEventListener("click", () => { dropCompareFiles(cmps); cmps = []; applyCompare(); });
 $("cmp-list").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest("[data-rmc]") as HTMLElement | null;
   if (!b) return;
+  dropCompareFiles(cmps.filter((c) => c.id === b.dataset.rmc));
   cmps = cmps.filter((c) => c.id !== b.dataset.rmc);
   applyCompare();
 });
@@ -1811,6 +1839,58 @@ renderThemeBtn();
 $("theme-btn").addEventListener("click", () => setTheme(getTheme() === "light" ? "dark" : "light"));
 onThemeChange(() => { renderThemeBtn(); rerenderForDisplay(); });
 onUnitsChange(() => rerenderForDisplay());
+
+// ---------- overlay: every altimeter on one chart, with alignment controls ----------
+const ovDlg = $<HTMLDialogElement>("ov-dialog");
+const overlay = new OverlayView($("ov-root"), () => ovDlg.close());
+function overlayData(): OvOpen | null {
+  if (!A || !flight?.lr) return null;
+  const lr = flight.lr;
+  const evT = (k: string) => A!.events.find((e) => e.key === k)?.t;
+  const lift = evT("liftoff") ?? 0;
+  const rel = (k: string) => { const v = evT(k); return v === undefined ? undefined : v - lift; };
+  const sources: OvSource[] = [
+    { id: "br-baro", name: "Blue Raven baro", color: "#5cc8ff", t: Float64Array.from(lr.t, (x) => x - lift), alt: A.altSmooth, vel: A.baroVel },
+  ];
+  for (const c of cmps) {
+    if (!c.trace.alt && !c.trace.vVert) continue;
+    sources.push({
+      id: `cmp:${c.trace.name}`, name: c.trace.kind === "sim" ? `Sim: ${c.trace.name}` : c.trace.name, color: c.color,
+      t: Float64Array.from(c.trace.t, (x) => x + c.offset), alt: c.trace.alt, vel: c.trace.vVert,
+    });
+  }
+  const g = flight.gps;
+  if (g && A.gps) {
+    // only samples with a position fix
+    const keep: number[] = [];
+    for (let i = 0; i < g.n; i++) if (g.fix[i] && Number.isFinite(g.altAgl[i]) && Number.isFinite(A.gps.t[i])) keep.push(i);
+    if (keep.length > 5) sources.push({
+      id: "gps", name: "GPS", color: "#ffffff",
+      t: Float64Array.from(keep, (i) => A!.gps!.t[i] - lift), alt: Float32Array.from(keep, (i) => g.altAgl[i]), vel: Float32Array.from(keep, (i) => g.vertV[i]),
+    });
+  }
+  sources.push({ id: "br-inertial", name: "Blue Raven inertial", color: "#f5c26b", t: Float64Array.from(lr.t, (x) => x - lift), alt: lr.inAlt, vel: lr.velUp, on: false });
+  const land = rel("landing"), apo = rel("apogee"), burn = rel("burnout"), main = rel("fire_Main");
+  const t0 = Math.max(A.tStart - lift, -2);
+  const t1 = Math.min(A.tEnd - lift, (land ?? A.tEnd - lift) + 6);
+  const ranges: OvOpen["ranges"] = [{ label: "Whole flight", t0, t1 }];
+  if (burn !== undefined) ranges.push({ label: "Boost", t0: Math.max(t0, -0.5), t1: burn + 1 });
+  if (apo !== undefined) ranges.push({ label: "Apogee", t0: apo - 4, t1: apo + 5 });
+  if (apo !== undefined && (main ?? land) !== undefined) ranges.push({ label: "Drogue", t0: apo + 2, t1: (main ?? land)! - 0.5 });
+  if (main !== undefined) ranges.push({ label: "Main", t0: main - 3, t1: main + 7 });
+  if (land !== undefined) ranges.push({ label: "Landing", t0: land - 8, t1: Math.min(t1, land + 4) });
+  const marks = A.events.filter((e) => e.key !== "apogee_det").map((e) => ({ label: e.label, t: e.t - lift, color: e.color })).filter((m) => m.t >= t0 && m.t <= t1);
+  return { key: `${flight.name}|${flightDate()}`, sources, marks, ranges, t0, t1 };
+}
+$("ov-open").addEventListener("click", () => {
+  const d = overlayData();
+  if (!d) return;
+  ovDlg.showModal();
+  overlay.show(d);
+});
+ovDlg.addEventListener("close", () => overlay.hide());
+onThemeChange(() => overlay.redraw());
+onUnitsChange(() => overlay.redraw());
 function rerenderForDisplay() {
   renderUnitsToggle();
   if (!A || !flight) return;

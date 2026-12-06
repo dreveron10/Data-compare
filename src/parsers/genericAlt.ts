@@ -10,6 +10,15 @@ export interface AltTrace {
   alt: Float32Array; // ft AGL
   vVert: Float32Array; // ft/s
   notes: string[];
+  /** events the unit logged itself (state changes, charges firing), seconds after liftoff */
+  events?: { label: string; t: number }[];
+  /** what the unit knows that the altitude alone cannot show */
+  hints?: {
+    /** the baro is disturbed from this time on (first charge): look for apogee before it */
+    apogeeBefore?: number;
+    /** when the main charge fired */
+    mainT?: number;
+  };
 }
 
 const BRANDS: [RegExp, string][] = [

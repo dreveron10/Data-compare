@@ -13,6 +13,7 @@ Everything runs in the browser. Files are never uploaded. After the first visit 
 | Featherweight Blue Raven | `*_HR_*.csv`, `*_LR_*.csv`, `*_summary_*.csv`, `BR_deploy_settings_*.xlsx` (optional) | Phase 1 |
 | Featherweight GPS tracker | flight CSV, summary CSV (optional) | With a Blue Raven, or on its own (track, drift, landing) |
 | OpenRocket | simulation CSV export (as a comparison), `.ork` design (fills the Vehicle card) | Supported |
+| Easy Mini | Altus Metrum `.eeprom` flight log (EasyMini v1 to v3), opened with the Blue Raven files or dropped on a flight; saved with the flight | Supported, checked on a real flight |
 | Other altimeters | Eggtimer, RRC3, StratoLogger, Altus Metrum, or any CSV with time and altitude columns (as a comparison) | Supported, not yet checked on real files |
 | Deploy settings only | `BR_deploy_settings_*.xlsx` with no flight | Pre-flight settings check and printable pad card |
 

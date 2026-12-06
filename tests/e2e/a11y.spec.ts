@@ -40,3 +40,13 @@ test("library dialog has no serious accessibility problems", async ({ page }) =>
   await expect(page.locator("#lib-list tr")).toHaveCount(2);
   expect(await check(page, "#lib-dialog")).toEqual([]);
 });
+
+test("overlay dialog has no serious accessibility problems", async ({ page }) => {
+  await page.goto("/");
+  await page.click('[data-sample="SN0614"]');
+  await expect(page.locator("#ov-open")).toBeVisible({ timeout: 60_000 });
+  await page.click("#ov-open");
+  await expect(page.locator("#ov-main canvas")).toBeVisible();
+  await page.locator(".ov-src [data-adjust]").nth(1).click();
+  expect(await check(page, "#ov-dialog")).toEqual([]);
+});

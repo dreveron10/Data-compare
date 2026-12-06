@@ -24,13 +24,14 @@
         <div class="seg" role="group" aria-label="Units"><button data-units="imperial">ft</button><button data-units="metric">m</button></div>
         <button class="btn icon sm theme-btn" id="theme-btn" type="button" aria-label="Switch to light theme">☀</button>
         <button class="btn" id="lib-open">Library</button>
+        <button class="btn" id="ov-open" hidden title="All altimeters on one chart, with controls to line them up and a difference chart">Overlay</button>
         <button class="btn" id="save-open" hidden>Save flight</button>
         <button class="btn" id="report-open" hidden>Print report</button>
         <button class="btn" id="about-open" title="How the numbers are made">Methods</button>
         <button class="btn" id="share-open" hidden title="Download this flight as one file you can send to a teammate">Share file</button>
         <label class="btn primary">
           Open flight files
-          <input id="file-input" type="file" multiple accept=".csv,.xlsx,.kml,.zip" hidden />
+          <input id="file-input" type="file" multiple accept=".csv,.xlsx,.kml,.zip,.eeprom" hidden />
         </label>
         <button class="btn" data-sample="SN0614" title="Sample flight SN0614 with GPS (bullet bill)">Sample: bullet bill</button>
         <button class="btn" data-sample="SN1742" title="Sample flight SN1742, Blue Raven only">Sample: SN1742</button>
@@ -79,7 +80,7 @@
               <h1 class="wl-title">See exactly what your rocket did.</h1>
               <p class="wl-lead">Drop in your altimeter logs to replay the flight in 3D, check recovery against your limits, and compare it with sims and past flights.</p>
               <div class="dz-actions">
-                <label class="btn primary">Open flight files<input id="file-input-2" type="file" multiple accept=".csv,.xlsx,.kml,.zip" hidden /></label>
+                <label class="btn primary">Open flight files<input id="file-input-2" type="file" multiple accept=".csv,.xlsx,.kml,.zip,.eeprom" hidden /></label>
                 <button class="btn" data-sample="SN0614">Try a real flight</button>
               </div>
               <p class="muted small">Or drag files anywhere on this page. Everything stays in your browser; nothing is uploaded.</p>
@@ -94,6 +95,7 @@
                 <dt>Blue Raven</dt><dd>The HR, LR and summary CSVs from the Featherweight app. Add the deploy settings XLSX to see why each channel fired. Before a launch, drop the settings XLSX on its own to check it.</dd>
                 <dt>GPS tracker <span class="opt">optional</span></dt><dd>The Featherweight tracker CSV from the same flight adds true north, real drift and a satellite Earth view.</dd>
                 <dt>OpenRocket <span class="opt">optional</span></dt><dd>A simulation CSV export to overlay as a comparison once a flight is open.</dd>
+                <dt>Easy Mini <span class="opt">optional</span></dt><dd>The .eeprom file from AltosUI or AltosDroid. Open it together with the Blue Raven files and it is overlaid and saved with the flight.</dd>
                 <dt>Other altimeter <span class="opt">optional</span></dt><dd>An Eggtimer, RRC3, StratoLogger or Altus Metrum CSV (or any log with time and altitude columns) to compare against the Blue Raven.</dd>
                 <dt>Shared flight <span class="opt">optional</span></dt><dd>A .flight.zip from a teammate opens straight away and joins your library.</dd>
               </dl>
@@ -252,7 +254,7 @@
           <table class="metrics cmp" id="cmp-table"></table>
           <div class="muted small" id="cmp-notes"></div>
           <div class="cmp-actions">
-            <label class="btn small-btn">Add sim or flight<input id="cmp-input" type="file" multiple accept=".csv,.xlsx" hidden /></label>
+            <label class="btn small-btn">Add sim or flight<input id="cmp-input" type="file" multiple accept=".csv,.xlsx,.eeprom" hidden /></label>
             <button class="btn small-btn" id="cmp-last" hidden></button>
             <button class="btn small-btn" id="cmp-sample">Sample flight: SN1742</button>
             <button class="btn small-btn" id="cmp-csv" hidden title="Key numbers, Student Launch checks and altimeter agreement as a spreadsheet">Download table (CSV)</button>
@@ -372,7 +374,7 @@
         <p class="muted small">Everything runs in your browser. Flight files, videos and the library never leave this computer unless you export or share them.</p>
         <section>
           <h4>What it reads</h4>
-          <p>Blue Raven high-rate (500 Hz) and low-rate (50 Hz) CSVs, the flight summary and the deployment settings workbook. Featherweight GPS logs and summaries. OpenRocket CSV exports for comparison. Other altimeters (Eggtimer, RRC3, StratoLogger, Altus Metrum and any CSV with a time and an altitude column) as comparisons: columns are found by name, units from the header. Files are recognised by their columns, not their names.</p>
+          <p>Blue Raven high-rate (500 Hz) and low-rate (50 Hz) CSVs, the flight summary and the deployment settings workbook. Featherweight GPS logs and summaries. OpenRocket CSV exports for comparison. Easy Mini .eeprom logs and other altimeters (Eggtimer, RRC3, StratoLogger, Altus Metrum and any CSV with a time and an altitude column) as comparisons: columns are found by name, units from the header. Files are recognised by their columns, not their names.</p>
         </section>
         <section>
           <h4>Altitude and apogee</h4>
@@ -425,6 +427,14 @@
         <section>
           <h4>Fin flutter</h4>
           <p>Flutter speed from Peak of Flight #291 (based on NACA TN 4197): Vf = a·√(G / (1.337·AR³·P·(λ+1) / (2(AR+2)(t/c)³))), using local speed of sound and pressure at each point of the flight. The margin is the smallest ratio of flutter speed to speed flown. It is a screening number for flat, solid fins.</p>
+        </section>
+        <section>
+          <h4>Easy Mini logs</h4>
+          <p>An Altus Metrum .eeprom file is the unit's raw flight log. Pressure is rebuilt from the MS5607 sensor counts with the calibration stored in the file (datasheet formula) and turned into height with the standard atmosphere, above the pad pressure the unit recorded. Single samples that jump more than 40 ft from their neighbours (ejection charges) are smoothed out. The Easy Mini keeps well under a second of data from before it detects boost, so the log usually starts a few feet up: liftoff is found by extending the first 0.6 s of climb back to the ground (√height is a straight line under steady thrust). A charge counts as fired when its continuity reading drops under half its pad value.</p>
+        </section>
+        <section>
+          <h4>Overlay</h4>
+          <p>Every altitude or velocity trace is resampled on one 100 Hz time base, seconds after liftoff. Each trace can be shifted in time, have its clock rate changed (time stretched about liftoff), and have its height offset and scaled; velocity scales with height and with the clock rate. "Apart" is the RMS of trace minus reference over the time range in view, "avg" the mean. Auto time shift picks the shift with the best match in shape, ignoring any constant offset and scale between the two, so two barometers that disagree in height are still lined up on the same moments. Auto clock rate fits rate and shift together. Match scale is the least-squares scale onto the reference. Adjustments change only this view and are stored on this device.</p>
         </section>
         <section>
           <h4>Library</h4>
@@ -536,6 +546,10 @@
           <button class="btn small-btn" id="lib-export">Export backup</button>
         </span>
       </div>
+    </dialog>
+
+    <dialog id="ov-dialog" class="dlg ov" aria-labelledby="ov-title">
+      <div id="ov-root"></div>
     </dialog>
 
     <article id="report" aria-hidden="true"></article>

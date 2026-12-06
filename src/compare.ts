@@ -259,7 +259,8 @@ export function whatChanged(mine: KeyNumbers, other: KeyNumbers, otherName: stri
 export function traceFromAltimeter(s: AltTrace): CompareTrace {
   const n = s.t.length;
   let iA = 0;
-  for (let i = 0; i < n; i++) if (s.alt[i] > s.alt[iA]) iA = i;
+  const apoEnd = s.hints?.apogeeBefore ?? Infinity;
+  for (let i = 0; i < n && s.t[i] <= apoEnd; i++) if (s.alt[i] > s.alt[iA]) iA = i;
   const tApo = s.t[iA];
   // landing: first time after apogee within 15 ft of the ground
   let iL = n - 1;
@@ -267,10 +268,11 @@ export function traceFromAltimeter(s: AltTrace): CompareTrace {
   const tGround = s.t[iL];
   // two descent rates when the log shows a clear slow-down (drogue then main)
   const rate = (a: number, b: number) => (b - a > 1 ? slope(s.t, s.alt, a, b) : null);
-  let tMain: number | null = null;
+  let tMain: number | null = s.hints?.mainT ?? null;
+  const logged = tMain !== null;
   const early = rate(tApo + 3, tApo + 3 + (tGround - tApo - 3) * 0.4);
   const late = rate(tGround - Math.max(2, (tGround - tApo) * 0.3), tGround - 1);
-  if (early !== null && late !== null && Math.abs(early) > 1.8 * Math.abs(late)) {
+  if (!logged && early !== null && late !== null && Math.abs(early) > 1.8 * Math.abs(late)) {
     const mid = (Math.abs(early) + Math.abs(late)) / 2;
     // the main is open once the fall rate stays below the midpoint for 3 s straight
     const rateAt = (i: number) => { let j = i; while (j < iL && s.t[j] - s.t[i] < 1) j++; return s.t[j] > s.t[i] ? Math.abs((s.alt[j] - s.alt[i]) / (s.t[j] - s.t[i])) : Infinity; };
@@ -288,7 +290,12 @@ export function traceFromAltimeter(s: AltTrace): CompareTrace {
     name: s.name,
     t: s.t, alt: s.alt, vVert: s.vVert,
     compass: false,
-    events: [{ label: "Apogee", t: tApo }, ...(tMain !== null ? [{ label: "Main (from descent rate)", t: tMain }] : []), { label: "Landing", t: tGround }],
+    events: [
+      { label: "Apogee", t: tApo },
+      ...(tMain !== null && !logged ? [{ label: "Main (from descent rate)", t: tMain }] : []),
+      ...(s.events ?? []).filter((e) => !/^landed$/i.test(e.label)),
+      { label: "Landing", t: tGround },
+    ].sort((x, y) => x.t - y.t),
     align: { apogee: tApo, main: tMain },
     key: {
       apogee: s.alt[iA], tApogee: tApo, maxVel: maxV, maxAccel: null, burnout: null,
