@@ -82,6 +82,8 @@ export interface ReplayFrame {
   /** how well attitude azimuth matched the inertial velocity during ascent (0..1) */
   fitQuality: number;
   convention: "q" | "q*";
+  /** attitude rebuilt from the low-rate tilt column because the orientation data did not fit it */
+  fromTilt?: boolean;
 }
 
 // ---------- small numeric helpers ----------
@@ -323,8 +325,23 @@ export function analyze(f: BlueRavenFlight, opts: AnalyzeOptions = {}): Analysis
   }
 
   // ----- 3D path (feet, three.js world: x = downrange, y = up, z = -crossrange*sign) -----
-  const frame = hr ? solveFrame(hr, lr, axisB, upR, liftoff, tApo, burnout) : undefined;
-  if (frame && frame.fitQuality < 0.5) {
+  const frozen = hr ? frozenHrStart(hr, liftoff) : null;
+  if (frozen) {
+    warnings.push(`The Blue Raven high-rate log is frozen from ${frozen.t0.toFixed(1)} s to ${frozen.t1.toFixed(1)} s (the same few samples repeat). The 3D attitude there is rebuilt from the low-rate tilt; acceleration and roll rate there are not real.`);
+  }
+  const frame = hr ? solveFrame(hr, lr, axisB, upR, liftoff, tApo, burnout, frozen?.t1 ?? -Infinity) : undefined;
+  if (frame && hr) {
+    const tA = Math.max(liftoff + 0.5, (frozen?.t1 ?? -Infinity) + 0.2), tB = tApo - 0.5;
+    const err = tiltError(frame.worldQuat, hr, lr, tA, tB);
+    if (err !== null && err > 10) {
+      warnings.push(`The Blue Raven orientation data disagrees with its own tilt by ${err.toFixed(0)}° during the climb, so the 3D rocket is drawn from the low-rate tilt and flight direction instead.`);
+      lrAttitude(frame.worldQuat, hr, lr, frame.crSign, 0, hr.n);
+      frame.fromTilt = true;
+    } else if (frozen) {
+      lrAttitude(frame.worldQuat, hr, lr, frame.crSign, lowerBound(hr.t, liftoff), lowerBound(hr.t, frozen.t1));
+    }
+  }
+  if (frame && !frame.fromTilt && frame.fitQuality < 0.5) {
     warnings.push(`Attitude to trajectory alignment is weak (fit ${(frame.fitQuality * 100).toFixed(0)}%). The rocket heading in 3D may be off; tilt and roll are still correct.`);
   }
   const crSign = frame?.crSign ?? 1;
@@ -411,6 +428,10 @@ function padFrame(f: BlueRavenFlight, hr: HRData): { axisB: Vector3; upR: Vector
   let n = 0;
   for (let i = 0; i < hr.n && hr.t[i] < -0.3; i++) { pad.add(v3(hr.accel, i)); n++; }
   if (n === 0) pad.set(1, 0, 0);
+  // The summary's own pad gravity estimate wins: a frozen high-rate log can hold garbage pad samples
+  // (one flight logged -1 g on the rocket axis, which turned the replay upside down).
+  const gp = f.summary?.vec["Gravity direction on pad"];
+  if (gp && Math.hypot(...gp) > 0.5) pad.set(...gp);
   const upR = pad.normalize();
   const dm = f.summary?.vec["Direction of 1st motion"];
   const axisB = dm ? new Vector3(...dm).normalize() : upR.clone();
@@ -429,7 +450,13 @@ function rotByQuat(q: Quaternion, v: Vector3) {
  */
 function solveFrame(
   hr: HRData, lr: LRData, axisB: Vector3, upR: Vector3, liftoff: number, tApo: number, burnout: number | null,
+  frozenEnd = -Infinity,
 ): ReplayFrame {
+  // The logged quaternions are relative to whatever reference the Blue Raven started from, which is
+  // not always the pad attitude. Re-reference them to the average pad attitude just before liftoff,
+  // where upR (pad gravity) and axisB were measured.
+  const padQ = { q: padQuat(hr, liftoff, "q"), "q*": padQuat(hr, liftoff, "q*") };
+  const relAt = (i: number, conv: "q" | "q*") => padQ[conv].clone().multiply(quatAt(hr, i, conv));
   // basis of the reference frame: e1 horizontal, upR up, e3 = e1 x up  -> world X, Y, Z
   const trial = Math.abs(upR.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
   const e1 = trial.sub(upR.clone().multiplyScalar(trial.dot(upR))).normalize();
@@ -437,7 +464,7 @@ function solveFrame(
   const basis = new Matrix4().makeBasis(e1, upR, e3); // world -> ref
   const qB = new Quaternion().setFromRotationMatrix(basis).invert(); // ref -> world
 
-  const t0 = liftoff + 0.3;
+  const t0 = Math.max(liftoff + 0.3, frozenEnd + 0.1);
   const t1 = Math.min(tApo - 0.5, (burnout ?? liftoff + 3) + 0.6 * (tApo - (burnout ?? liftoff + 3)));
   type Cand = { conv: "q" | "q*"; s: number; delta: number; R: number };
   const cands: Cand[] = [];
@@ -448,7 +475,7 @@ function solveFrame(
         const vh = Math.hypot(lr.velDR[i], lr.velCR[i]);
         if (vh < 15) continue;
         const k = indexAt(hr.t, lr.t[i]);
-        const q = quatAt(hr, k, conv);
+        const q = relAt(k, conv);
         const w = rotByQuat(q, axisB).applyQuaternion(qB);
         const hmag = Math.hypot(w.x, w.z);
         if (hmag < 0.03) continue;
@@ -473,10 +500,85 @@ function solveFrame(
   const out = new Float32Array(hr.n * 4);
   const tmp = new Quaternion();
   for (let i = 0; i < hr.n; i++) {
-    tmp.copy(qFrame).multiply(quatAt(hr, i, best.conv)).multiply(q0);
+    tmp.copy(qFrame).multiply(relAt(i, best.conv)).multiply(q0);
     out[i * 4] = tmp.x; out[i * 4 + 1] = tmp.y; out[i * 4 + 2] = tmp.z; out[i * 4 + 3] = tmp.w;
   }
   return { worldQuat: out, crSign: best.s, fitQuality: best.R, convention: best.conv };
+}
+
+/** inverse of the average pad quaternion over the second before liftoff (identity if there is none) */
+function padQuat(hr: HRData, liftoff: number, conv: "q" | "q*"): Quaternion {
+  const i0 = lowerBound(hr.t, liftoff - 1.0), i1 = lowerBound(hr.t, liftoff - 0.05);
+  const ref = quatAt(hr, Math.min(i0, hr.n - 1), conv);
+  const acc = new Quaternion(0, 0, 0, 0);
+  let n = 0;
+  for (let i = i0; i < i1; i++) {
+    const q = quatAt(hr, i, conv);
+    const s = q.dot(ref) < 0 ? -1 : 1; // keep every sample on the same hemisphere before averaging
+    acc.set(acc.x + s * q.x, acc.y + s * q.y, acc.z + s * q.z, acc.w + s * q.w);
+    n++;
+  }
+  if (n === 0) return hr.t[0] < liftoff ? ref.invert() : new Quaternion();
+  return acc.normalize().invert();
+}
+
+/**
+ * A high-rate log that hangs keeps writing the same few samples over and over.
+ * Find such a stretch around liftoff: returns its start and end time, or null.
+ */
+function frozenHrStart(hr: HRData, liftoff: number): { t0: number; t1: number } | null {
+  const same = (i: number, j: number) => {
+    for (let k = 0; k < 4; k++) if (hr.quat[i * 4 + k] !== hr.quat[j * 4 + k]) return false;
+    for (let k = 0; k < 3; k++) if (hr.accel[i * 3 + k] !== hr.accel[j * 3 + k] || hr.gyro[i * 3 + k] !== hr.gyro[j * 3 + k]) return false;
+    return true;
+  };
+  const iL = lowerBound(hr.t, liftoff);
+  if (iL >= hr.n) return null;
+  // the sample at liftoff must exactly repeat one of the 64 before it (one hung log cycled through 9)
+  const repeats = (i: number) => { for (let p = 1; p <= 64 && i - p >= 0; p++) if (same(i, i - p)) return true; return false; };
+  if (!repeats(iL)) return null;
+  let a = iL, b = iL;
+  while (a > 0 && repeats(a - 1)) a--;
+  while (b < hr.n - 1 && repeats(b + 1)) b++;
+  if (hr.t[b] - liftoff < 0.1) return null;
+  return { t0: hr.t[a], t1: hr.t[b] };
+}
+
+/** median |replay tilt - logged tilt| over [t0, t1], in degrees (null if too few samples) */
+function tiltError(worldQuat: Float32Array, hr: HRData, lr: LRData, t0: number, t1: number): number | null {
+  const errs: number[] = [];
+  const q = new Quaternion(), y = new Vector3();
+  for (let j = lowerBound(lr.t, t0); j < lr.n && lr.t[j] <= t1; j++) {
+    const i = indexAt(hr.t, lr.t[j]);
+    q.set(worldQuat[i * 4], worldQuat[i * 4 + 1], worldQuat[i * 4 + 2], worldQuat[i * 4 + 3]);
+    y.set(0, 1, 0).applyQuaternion(q);
+    const tilt = (Math.acos(Math.max(-1, Math.min(1, y.y))) * 180) / Math.PI;
+    errs.push(Math.abs(tilt - lr.tilt[j]));
+  }
+  if (errs.length < 10) return null;
+  errs.sort((a, b) => a - b);
+  return errs[errs.length >> 1];
+}
+
+/**
+ * Attitude from the low-rate log for HR samples [i0, i1): tilt from the tilt column, heading from the
+ * horizontal inertial velocity (held when it is too slow to tell), roll from the roll angle column.
+ */
+function lrAttitude(out: Float32Array, hr: HRData, lr: LRData, crSign: number, i0: number, i1: number) {
+  const Y = new Vector3(0, 1, 0), d = new Vector3(), q = new Quaternion(), qr = new Quaternion();
+  let ux = 1, uz = 0;
+  for (let i = i0; i < i1; i++) {
+    const j = indexAt(lr.t, hr.t[i]);
+    const vx = lr.velDR[j], vz = -crSign * lr.velCR[j];
+    const vh = Math.hypot(vx, vz);
+    if (vh > 5) { ux = vx / vh; uz = vz / vh; }
+    const th = (lr.tilt[j] * Math.PI) / 180;
+    d.set(Math.sin(th) * ux, Math.cos(th), Math.sin(th) * uz);
+    q.setFromUnitVectors(Y, d.normalize());
+    qr.setFromAxisAngle(Y, (lr.rollAngle[j] * Math.PI) / 180);
+    q.multiply(qr);
+    out[i * 4] = q.x; out[i * 4 + 1] = q.y; out[i * 4 + 2] = q.z; out[i * 4 + 3] = q.w;
+  }
 }
 
 function quatAt(hr: HRData, i: number, conv: "q" | "q*") {
