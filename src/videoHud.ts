@@ -43,8 +43,8 @@ export interface HudFrame {
   /** roll angle now (degrees) and roll rate (degrees/s) for the roll dial; null where there is no real data */
   roll?: { deg: number; rate: number | null } | null;
   trace: { t: ArrayLike<number>; alt: ArrayLike<number>; t0: number; t1: number; now: number } | null;
-  /** event times for the ticks on the minimal timeline */
-  marks?: number[];
+  /** events for the ticks and names on the minimal timeline */
+  marks?: { t: number; label: string }[];
   flash: string | null;
 }
 
@@ -235,7 +235,9 @@ function drawMinimal(
   let u = u0;
   const fit = measure(u), room = W - m * 2;
   if (fit.w + fit.cw > room) u *= room / (fit.w + fit.cw);
-  const base = H - (timeline ? 40 : 26) * u, labelY = base - 44 * u;
+  // with event names the timeline moves up to leave a line for them underneath
+  const named = timeline && o.flash && !!f.marks?.length;
+  const base = H - (named ? 56 : timeline ? 40 : 26) * u, labelY = base - 44 * u;
   const fade = ctx.createLinearGradient(0, base - 120 * u, 0, H);
   fade.addColorStop(0, "rgba(0,0,0,0)"); fade.addColorStop(1, "rgba(0,0,0,0.6)");
   ctx.fillStyle = fade; ctx.fillRect(0, base - 120 * u, W, H - (base - 120 * u));
@@ -256,23 +258,34 @@ function drawMinimal(
     ctx.font = `300 ${42 * u}px ${FONT}`; ctx.fillStyle = INK; ctx.fillText(f.time, W - m, base);
     ctx.textAlign = "left";
   }
-  if (o.flash && f.flash) {
-    ctx.textAlign = "center";
-    ctx.font = `600 ${15 * u}px ${FONT}`; ctx.fillStyle = SIGNAL;
-    const txt = f.flash.toUpperCase(), tw = ctx.measureText(txt).width;
-    ctx.fillText(txt, W / 2, m + 16 * u);
-    ctx.shadowColor = "transparent";
-    ctx.fillRect(W / 2 - tw / 2, m + 24 * u, tw, 2 * u);
-    ctx.textAlign = "left";
-  }
   ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
   if (timeline) {
-    const tr = f.trace!, y = H - 18 * u, w = W - m * 2;
+    const tr = f.trace!, y = H - (named ? 34 : 18) * u, w = W - m * 2;
     const p = Math.max(0, Math.min(1, (tr.now - tr.t0) / (tr.t1 - tr.t0)));
     ctx.fillStyle = "rgba(242,245,250,0.3)"; ctx.fillRect(m, y, w, 2 * u);
     ctx.fillStyle = SIGNAL; ctx.fillRect(m, y - u, w * p, 4 * u);
-    ctx.fillStyle = INK;
-    for (const t of f.marks ?? []) { const q = (t - tr.t0) / (tr.t1 - tr.t0); if (q > 0.001 && q < 0.999) ctx.fillRect(m + w * q - u, y - 5 * u, 2 * u, 12 * u); }
+    // events sit on the line where they happen: a tick, and the name under it. Reached ones are
+    // bright, the one that just happened is in the signal colour, the ones ahead are dim.
+    ctx.font = `600 ${11 * u}px ${FONT}`;
+    let lastRight = -Infinity;
+    for (const mk of f.marks ?? []) {
+      const q = (mk.t - tr.t0) / (tr.t1 - tr.t0);
+      if (q < -0.001 || q > 1.001) continue;
+      const x = m + w * Math.max(0, Math.min(1, q));
+      const reached = tr.now >= mk.t, fresh = reached && tr.now - mk.t < 1.6;
+      ctx.fillStyle = reached ? INK : "rgba(242,245,250,0.45)";
+      ctx.fillRect(x - u, y - 5 * u, 2 * u, 12 * u);
+      if (!named) continue;
+      const txt = mk.label.toUpperCase(), tw = ctx.measureText(txt).width;
+      // keep the name inside the picture and clear of the one before it
+      const left = Math.max(m, Math.min(m + w - tw, x - tw / 2));
+      if (left < lastRight + 10 * u) continue;
+      ctx.fillStyle = fresh ? SIGNAL : reached ? INK : "rgba(242,245,250,0.5)";
+      ctx.shadowColor = "rgba(0,0,0,0.7)"; ctx.shadowBlur = 6 * u;
+      ctx.fillText(txt, left, y + 24 * u);
+      ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
+      lastRight = left + tw;
+    }
   }
 }
 

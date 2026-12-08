@@ -1964,7 +1964,8 @@ function hudFrame(time: number): HudFrame | null {
     phase: phaseAt(tc),
     values,
     trace: { t: lr.t, alt: A.altSmooth, t0: lift, t1: land, now: time },
-    marks: A.events.filter((e) => ["burnout", "apogee", "fire_Main"].includes(e.key)).map((e) => e.t),
+    marks: ([["liftoff", "Liftoff"], ["burnout", "Burnout"], ["apogee", "Apogee"], ["fire_Main", "Main"], ["landing", "Landing"]] as const)
+      .flatMap(([k, label]) => { const e = A!.events.find((x) => x.key === k); return e ? [{ t: e.t, label }] : []; }),
     flash: hudFlash(A.events.filter((e) => e.key !== "apogee_det"), time),
   };
 }
@@ -1999,7 +2000,7 @@ function renderHudControls() {
     const chip = (key: string, label: string, on: boolean) => `<button class="chip${on ? " active" : ""}" type="button" data-vh="${key}" aria-pressed="${on}">${label}</button>`;
     $("vh-items").innerHTML = [
       ...HUD_ITEMS.map((it) => chip(it.key, it.label, hud.items[it.key])),
-      chip("clock", "Time and phase", hud.clock), chip("trace", hud.layout === "minimal" ? "Timeline" : "Altitude trace", hud.trace), chip("flash", "Event labels", hud.flash),
+      chip("clock", "Time and phase", hud.clock), chip("trace", hud.layout === "minimal" ? "Timeline" : "Altitude trace", hud.trace), chip("flash", hud.layout === "minimal" ? "Event names" : "Event labels", hud.flash),
     ].join("");
     $<HTMLSelectElement>("vh-layout").value = hud.layout;
     $<HTMLSelectElement>("vh-size").value = hud.size;
