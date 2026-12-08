@@ -215,7 +215,7 @@ test("video data overlay: draws over the synced video and saves a copy with it",
   const inked = () => page.locator("#video-hud").evaluate((c: HTMLCanvasElement) => {
     const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
     let n = 0;
-    for (let i = 3; i < d.length; i += 4) if (d[i]) n++;
+    for (let i = 0; i < d.length; i += 4) n += d[i] + d[i + 3]; // colour and coverage, so a removed number shows
     return n;
   });
   await expect.poll(inked).toBeGreaterThan(200);
