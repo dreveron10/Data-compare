@@ -715,7 +715,7 @@ function renderDescent() {
       { stroke: axisColor(), label: "Altitude AGL (ft)", labelSize: 20, size: 34, grid: { stroke: gridColor(), width: 1 }, font: "11px Barlow, system-ui", labelFont: "11px Barlow, system-ui" },
       { stroke: axisColor(), label: `Descent rate (${cu("ft/s")})`, labelSize: 20, size: 44, grid: { stroke: gridColor(), width: 1 }, font: "11px Barlow, system-ui", labelFont: "11px Barlow, system-ui" },
     ],
-    series: [{}, { stroke: "#6cc4ff", width: 1.5, points: { show: false } }],
+    series: [{}, { stroke: "#6ea8ff", width: 1.5, points: { show: false } }],
   }, [x.map((v) => conv(v, "ft")[0]), y.map((v) => conv(v, "ft/s")[0])], host);
 }
 
@@ -1006,7 +1006,7 @@ function renderMotor(rebuildInputs = true) {
       { stroke: axisColor(), label: "Flight time (s)", labelSize: 20, size: 34, grid: { stroke: gridColor(), width: 1 }, font: "11px Barlow, system-ui", labelFont: "11px Barlow, system-ui" },
       { stroke: axisColor(), label: `Thrust (${getUnits() === "imperial" ? "lbf" : "N"})`, labelSize: 20, size: 48, grid: { stroke: gridColor(), width: 1 }, font: "11px Barlow, system-ui", labelFont: "11px Barlow, system-ui" },
     ],
-    series: [{}, { stroke: "#ff7a1a", width: 1.5, fill: "rgba(255,122,26,0.12)", points: { show: false } },
+    series: [{}, { stroke: "#a78bfa", width: 1.5, fill: "rgba(167,139,250,0.12)", points: { show: false } },
       ...thrustCmps.map((c) => ({ stroke: c.color, width: 1.5, dash: [6, 4], points: { show: false } }))],
   }, [th.t, th.thrustLbf.map((x) => x * k), ...thrustCmps.map((c) => th.t.map((x) => { const v = sampleAt(c.trace.thrust!.t, c.trace.thrust!.lbf, x - liftMine - c.offset); return Number.isFinite(v) ? v * k : null; }))] as uPlot.AlignedData, host);
   $("motor-cmp").innerHTML = thrustCmps.map((c) => `<span><i class="sw" style="background:${c.color}"></i>${escapeHtml(c.trace.name)}: ${(c.trace.thrust!.lbf.reduce((s2, v, i, arr) => s2 + (i ? v * (c.trace.thrust!.t[i] - c.trace.thrust!.t[i - 1]) : 0), 0) * 4.448222).toFixed(0)} N·s</span>`).join("");
@@ -3075,7 +3075,7 @@ async function renderLibrary() {
   $("lib-usage").textContent = `${list.length === all.length ? `${all.length} saved` : `${list.length} of ${all.length} shown`}${u ? `, ${(u.used / 1048576).toFixed(1)} MB used of ${(u.quota / 1073741824).toFixed(1)} GB available` : ""}`;
 }
 // ---------- trends across the library ----------
-const TREND_COLORS = ["#6cc4ff", "#ff7a1a", "#7bd88f", "#b48cff", "#f5c26b", "#ff9de2", "#c6f07a", "#e86bff"];
+const TREND_COLORS = ["#6ea8ff", "#ff9a4d", "#7bd88f", "#b48cff", "#f5c26b", "#ff9de2", "#c6f07a", "#e86bff"];
 let trendPlot: uPlot | undefined;
 async function renderTrends() {
   const [key, unit] = $<HTMLSelectElement>("tr-metric").value.split("|") as [keyof LibraryEntry["stats"], string];

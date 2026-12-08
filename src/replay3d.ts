@@ -15,7 +15,7 @@ import { show } from "./units";
 export type CameraMode = "follow" | "overview" | "ground" | "tour";
 
 const COLORS = {
-  bg: 0x0d1524,
+  bg: 0x07070d,
   ground: 0x111723,
   grid: 0x24304a,
   gridMajor: 0x34436a,

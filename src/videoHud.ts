@@ -55,7 +55,7 @@ export function hudFlash(events: { label: string; t: number }[], t: number, hold
   return best?.label ?? null;
 }
 
-const INK = "#f2f5fa", DIM = "rgba(242,245,250,0.72)", PLATE = "rgba(8,12,20,0.72)", SIGNAL = "#ff7a1a";
+const INK = "#f2f5fa", DIM = "rgba(242,245,250,0.72)", PLATE = "rgba(5,5,10,0.72)", SIGNAL = "#a78bfa";
 const SIZE = { s: 0.8, m: 1, l: 1.3 };
 const FONT = "Barlow, system-ui, sans-serif";
 
@@ -111,7 +111,7 @@ export function drawRollDial(ctx: CanvasRenderingContext2D, cx: number, cy: numb
   // sweep: where the marked fin was a quarter second ago
   if (rate !== null && Number.isFinite(rate) && Math.abs(rate) > 4) {
     const sweep = (Math.max(-300, Math.min(300, rate * 0.25)) * Math.PI) / 180;
-    ctx.strokeStyle = "rgba(255,122,26,0.55)"; ctx.lineWidth = 4 * u;
+    ctx.strokeStyle = "rgba(167,139,250,0.55)"; ctx.lineWidth = 4 * u;
     ctx.beginPath(); ctx.arc(cx, cy, r, a0 - sweep, a0, sweep < 0); ctx.stroke();
   }
   // body tube and fins

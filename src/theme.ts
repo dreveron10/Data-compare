@@ -10,7 +10,7 @@ export function getTheme(): Theme {
 export function applyTheme(t: Theme = getTheme()) {
   document.documentElement.dataset.theme = t;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", t === "light" ? "#ffffff" : "#0d1524");
+  if (meta) meta.setAttribute("content", t === "light" ? "#ffffff" : "#07070d");
 }
 export function setTheme(t: Theme) {
   try { localStorage.setItem(KEY, t); } catch { /* ignore */ }
@@ -20,8 +20,8 @@ export function setTheme(t: Theme) {
 export const onThemeChange = (f: () => void) => listeners.push(f);
 
 export const axisColor = () => (getTheme() === "light" ? "#5b6884" : "#8a96b0");
-export const gridColor = () => (getTheme() === "light" ? "rgba(20,33,59,0.12)" : "rgba(52,67,106,0.5)");
-export const tickColor = () => (getTheme() === "light" ? "rgba(20,33,59,0.3)" : "rgba(52,67,106,0.8)");
+export const gridColor = () => (getTheme() === "light" ? "rgba(20,33,59,0.12)" : "rgba(60,58,100,0.5)");
+export const tickColor = () => (getTheme() === "light" ? "rgba(20,33,59,0.3)" : "rgba(60,58,100,0.8)");
 /** near-white series colours become dark ink on the light theme */
 export function ink(c: string): string {
   if (getTheme() !== "light") return c;

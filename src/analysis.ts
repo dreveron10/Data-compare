@@ -729,10 +729,10 @@ export interface Phase { name: string; t0: number; t1: number; color: string }
 
 export const PHASE_COLORS: Record<string, string> = {
   "On pad": "#3a4a6b",
-  Boost: "#ff7a1a",
+  Boost: "#ff6b8a",
   Coast: "#f5c26b",
   "Under drogue": "#b48cff",
-  "Under main": "#6cc4ff",
+  "Under main": "#6ea8ff",
   Landed: "#7bd88f",
 };
 

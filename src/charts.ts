@@ -115,8 +115,8 @@ export class Charts {
         title: `Mach and dynamic pressure (max q ${cv(aero.maxQ, "psf").toFixed(cu("psf") === "kPa" ? 1 : 0)} ${cu("psf")} at T+${tq.toFixed(2)} s, Mach ${aero.mach[aero.iMaxQ].toFixed(2)})`,
         yLabel: "psf", y2Label: "Mach", x: lr.t,
         series: [
-          { label: "Dynamic pressure q", data: aero.qPsf, color: "#ff7a1a", width: 1.8, unit: "psf" },
-          { label: "Mach", data: aero.mach, color: "#6cc4ff", width: 1.5, unit: "", scale: "y2" },
+          { label: "Dynamic pressure q", data: aero.qPsf, color: "#a78bfa", width: 1.8, unit: "psf" },
+          { label: "Mach", data: aero.mach, color: "#6ea8ff", width: 1.5, unit: "", scale: "y2" },
           ...cmps.filter((c) => c.trace.aero).flatMap((c) => [
             { label: `${cmpName(c)} q`, data: onBase(lr.t, sh(c), c.trace.aero!.t, c.trace.aero!.qPsf), color: c.color, width: 1.5, dash: [8, 4], unit: "psf" },
             { label: `${cmpName(c)} Mach`, data: onBase(lr.t, sh(c), c.trace.aero!.t, c.trace.aero!.mach), color: c.color, width: 1, dash: [2, 3], unit: "", scale: "y2" },
@@ -352,9 +352,9 @@ export class Charts {
     c.width = src.width + pad * 2;
     c.height = src.height + head + legend + pad;
     const ctx = c.getContext("2d")!;
-    ctx.fillStyle = "#131e33";
+    ctx.fillStyle = "#0e0e18";
     ctx.fillRect(0, 0, c.width, c.height);
-    ctx.fillStyle = "#e9eef7";
+    ctx.fillStyle = "#eceafd";
     ctx.font = `600 ${16 * dpr}px Barlow, system-ui, sans-serif`;
     ctx.fillText(d.title, pad, pad + 14 * dpr);
     ctx.drawImage(src, pad, head);
@@ -365,7 +365,7 @@ export class Charts {
       ctx.fillStyle = s.color;
       ctx.fillRect(x, y - 8 * dpr, 14 * dpr, 4 * dpr);
       x += 20 * dpr;
-      ctx.fillStyle = "#e9eef7";
+      ctx.fillStyle = "#eceafd";
       ctx.fillText(s.label, x, y);
       x += ctx.measureText(s.label).width + 18 * dpr;
     }

@@ -37,23 +37,23 @@ export class Recorder {
   draw(f: RecordFrame) {
     const { ctx, canvas: c } = this;
     const W = c.width, H = c.height, s = W / 1280;
-    ctx.fillStyle = "#0d1524";
+    ctx.fillStyle = "#07070d";
     ctx.fillRect(0, 0, W, H);
     ctx.drawImage(f.main, 0, 0, W, H);
     if (f.inset) {
       const iw = 260 * s, ih = iw * (f.inset.height / Math.max(1, f.inset.width));
-      ctx.fillStyle = "rgba(13,21,36,0.75)";
+      ctx.fillStyle = "rgba(7,7,13,0.75)";
       ctx.fillRect(W - iw - 24 * s, H - ih - 24 * s, iw, ih);
       ctx.drawImage(f.inset, W - iw - 24 * s, H - ih - 24 * s, iw, ih);
     }
     // readout
     const pad = 16 * s, lh = 30 * s;
-    ctx.fillStyle = "rgba(13,21,36,0.78)";
+    ctx.fillStyle = "rgba(7,7,13,0.78)";
     ctx.fillRect(pad, pad, 300 * s, (f.lines.length + 1) * lh + 22 * s);
-    ctx.fillStyle = "#ff7a1a";
+    ctx.fillStyle = "#a78bfa";
     ctx.font = `600 ${22 * s}px Barlow, system-ui, sans-serif`;
     ctx.fillText(`${f.phase}  ${f.time}`, pad + 14 * s, pad + 34 * s);
-    ctx.fillStyle = "#e9eef7";
+    ctx.fillStyle = "#eceafd";
     ctx.font = `500 ${20 * s}px Barlow, system-ui, sans-serif`;
     f.lines.forEach((l, i) => ctx.fillText(l, pad + 14 * s, pad + 34 * s + (i + 1) * lh));
     ctx.fillStyle = "rgba(233,238,247,0.85)";
