@@ -33,6 +33,10 @@
           Open flight files
           <input id="file-input" type="file" multiple hidden />
         </label>
+        <label class="btn" title="Pick a folder: the site finds the Blue Raven, GPS, Easy Mini and settings files in it, and a flight video">
+          Open folder
+          <input id="folder-input" type="file" webkitdirectory multiple hidden />
+        </label>
         <button class="btn" data-sample="SN0614" title="Sample flight SN0614 with GPS (bullet bill)">Sample: bullet bill</button>
         <button class="btn" data-sample="SN1742" title="Sample flight SN1742, Blue Raven only">Sample: SN1742</button>
       </div>
@@ -84,6 +88,7 @@
               <p class="wl-lead">Drop in your altimeter logs to replay the flight in 3D, check recovery against your limits, and compare it with sims and past flights.</p>
               <div class="dz-actions">
                 <label class="btn primary">Open flight files<input id="file-input-2" type="file" multiple accept=".csv,.xlsx,.kml,.zip,.eeprom" hidden /></label>
+                <label class="btn">Open a folder<input id="folder-input-2" type="file" webkitdirectory multiple hidden /></label>
                 <button class="btn" data-sample="SN0614">Try a real flight</button>
               </div>
               <p class="muted small">Or drag files anywhere on this page. Everything stays in your browser; nothing is uploaded.</p>
@@ -346,6 +351,16 @@
       <button class="btn small-btn primary" id="backup-now" type="button">Export backup</button>
       <button class="btn small-btn" id="backup-later" type="button">Later</button>
     </div>
+    <dialog id="folder-dialog" class="dlg">
+      <div class="dlg-head">
+        <h3 id="folder-title">This folder has more than one flight</h3>
+        <button class="btn small-btn" id="folder-close">Cancel</button>
+      </div>
+      <p class="muted small">Pick the flight to open. Each one is grouped by the clocks in its files.</p>
+      <div class="folder-list" id="folder-list"></div>
+      <p class="muted small" id="folder-note" hidden></p>
+    </dialog>
+
     <dialog id="gpsonly-dialog" class="dlg wide">
       <div class="dlg-head">
         <h2 class="dlg-title" id="gpsonly-title">GPS tracker flight</h2>

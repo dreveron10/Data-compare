@@ -58,6 +58,7 @@ import {
 } from "./library";
 import { NeedsSignIn, connectedEmail, currentToken, preloadSignIn, signIn, signOut, wasConnected } from "./drive";
 import { syncLibrary } from "./driveSync";
+import { filesFromDrop, groupFlights, sortFolder, type FlightGroup } from "./folder";
 
 
 const app = $("app");
@@ -203,7 +204,9 @@ async function readList(list: FileList | File[]): Promise<InFile[]> {
 }
 
 async function fromFileList(list: FileList | File[]) {
-  const files = await readList(list);
+  return fromInFiles(await readList(list));
+}
+async function fromInFiles(files: InFile[]) {
   // a shared flight or library backup: add it to the library and open the first flight
   const zip = files.find((f) => f.buffer && /\.zip$/i.test(f.name));
   if (zip) {
@@ -1657,7 +1660,10 @@ function renderVideoState() {
 }
 $<HTMLInputElement>("video-input").addEventListener("change", (e) => {
   const f = (e.target as HTMLInputElement).files?.[0];
-  if (!f) return;
+  if (f) openVideo(f);
+  (e.target as HTMLInputElement).value = "";
+});
+function openVideo(f: File) {
   if (videoUrl) URL.revokeObjectURL(videoUrl);
   videoUrl = URL.createObjectURL(f);
   video.src = videoUrl;
@@ -1668,8 +1674,7 @@ $<HTMLInputElement>("video-input").addEventListener("change", (e) => {
   video.dataset.key = key;
   renderVideoState();
   if (videoLift !== null) video.addEventListener("loadedmetadata", () => syncVideo(true), { once: true });
-  (e.target as HTMLInputElement).value = "";
-});
+}
 $("video-mark").addEventListener("click", () => {
   if (!A) return;
   pause();
@@ -1838,6 +1843,51 @@ replay.onCameraMode = (mode) => document.querySelectorAll("[data-cam]").forEach(
 document.querySelectorAll<HTMLButtonElement>("[data-sample]").forEach((b) =>
   b.addEventListener("click", () => loadSample(b.dataset.sample!, (b.textContent ?? "").trim() || undefined)),
 );
+// ---------- open a whole folder ----------
+async function openFolder(picked: File[]) {
+  const { data, videos, skipped } = sortFolder(picked);
+  if (!data.length) {
+    showWarnings([`No flight data files found in that folder (${picked.length} file${picked.length === 1 ? "" : "s"} looked at). The site reads Blue Raven and GPS .csv, Easy Mini .eeprom and settings .xlsx files.`]);
+    return;
+  }
+  setLoading("Reading the folder");
+  let files: InFile[];
+  try { files = await readList(data); } finally { setLoading(null); }
+  const { groups, unplaced } = groupFlights(files);
+  const note = [
+    skipped ? `${skipped} other file${skipped === 1 ? "" : "s"} in the folder skipped.` : "",
+    unplaced.length ? `Not sure which flight these go with, so not loaded: ${unplaced.map((f) => f.name).join(", ")}. Add them with the data source markers if needed.` : "",
+  ].filter(Boolean);
+  const open = async (g: FlightGroup) => {
+    await fromInFiles(g.files);
+    if (flight && videos.length) openVideo(videos.sort((a, b) => b.size - a.size)[0]); // the biggest is usually the full flight
+    if (note.length) showWarnings([...(A?.warnings ?? []), ...note]);
+  };
+  if (groups.length === 0) { showWarnings(["No Blue Raven or GPS flight found in that folder.", ...note]); return; }
+  if (groups.length === 1) { await open(groups[0]); return; }
+  const dlg = $<HTMLDialogElement>("folder-dialog");
+  $("folder-title").textContent = `This folder has ${groups.length} flights`;
+  const when = (t: number | null) => t === null ? "Unknown time" : new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  $("folder-list").innerHTML = groups.map((g, i) => `<button class="btn" data-g="${i}" type="button"><span class="fw">${escapeHtml(when(g.t))}</span><span class="fs">${escapeHtml(g.what)} (${g.files.length} files)</span></button>`).join("");
+  $("folder-note").hidden = !videos.length;
+  $("folder-note").textContent = videos.length ? `Video found: ${videos[0].name}. It opens with the flight you pick.` : "";
+  $("folder-list").onclick = async (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-g]");
+    if (!b) return;
+    dlg.close();
+    await open(groups[+b.dataset.g!]);
+  };
+  dlg.showModal();
+}
+$("folder-close").addEventListener("click", () => $<HTMLDialogElement>("folder-dialog").close());
+for (const id of ["folder-input", "folder-input-2"]) {
+  const inp = $<HTMLInputElement>(id);
+  inp.addEventListener("change", () => {
+    if (inp.files?.length) void openFolder(Array.from(inp.files));
+    inp.value = "";
+  });
+}
+
 for (const id of ["file-input", "file-input-2"]) {
   const inp = $<HTMLInputElement>(id);
   inp.addEventListener("change", () => {
@@ -1850,11 +1900,16 @@ let dragDepth = 0;
 window.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; dz.classList.add("drag"); });
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; dz.classList.remove("drag"); } });
-window.addEventListener("drop", (e) => {
+window.addEventListener("drop", async (e) => {
   e.preventDefault();
   dragDepth = 0;
   dz.classList.remove("drag");
-  if (e.dataTransfer?.files.length) fromFileList(e.dataTransfer.files);
+  const dt = e.dataTransfer;
+  if (!dt) return;
+  const plain = Array.from(dt.files); // read before any await: the browser empties it afterwards
+  const inFolders = await filesFromDrop(dt).catch(() => null);
+  if (inFolders) await openFolder(inFolders);
+  else if (plain.length) fromFileList(plain);
 });
 
 $<HTMLInputElement>("gps-offset").addEventListener("change", (e) => {

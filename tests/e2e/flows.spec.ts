@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { strToU8, zipSync } from "fflate";
 
 test.beforeEach(async ({ page }) => {
@@ -135,4 +137,35 @@ test("flight bar names the flight and marks which data it has", async ({ page })
   await save(page, "Bar test");
   await expect(bar.locator(".fb-name")).toHaveText("Bar test");
   await expect(bar.locator(".fb-state")).toHaveText("Saved");
+});
+
+/** a folder on disk holding sample flights, the way a Blue Raven download folder looks */
+function folderWith(flights: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), "dc-folder-"));
+  for (const sn of flights) {
+    const sub = join(dir, sn); mkdirSync(sub);
+    for (const n of ["HR.csv", "LR.csv", "summary.csv", "deploy_settings.xlsx", ...(sn === "SN0614" ? ["gps.csv", "gps_summary.csv"] : [])]) {
+      copyFileSync(`public/samples/${sn}/${n}`, join(sub, `${sn}_${n}`));
+    }
+  }
+  writeFileSync(join(dir, ".DS_Store"), "junk");
+  writeFileSync(join(dir, "notes.txt"), "not data");
+  return dir;
+}
+
+test("open a folder: one flight opens straight away", async ({ page }) => {
+  await page.goto("/");
+  await page.setInputFiles("#folder-input", folderWith(["SN0614"]));
+  await expect(page.locator("#sl-panel")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(".fb-src")).toContainText("GPS");
+});
+
+test("open a folder: several flights ask which one", async ({ page }) => {
+  await page.goto("/");
+  await page.setInputFiles("#folder-input", folderWith(["SN0614", "SN1742"]));
+  await expect(page.locator("#folder-dialog")).toBeVisible();
+  await expect(page.locator("#folder-list button")).toHaveCount(2);
+  await expect(page.locator("#folder-list button").first()).toContainText("GPS");
+  await page.locator("#folder-list button").first().click();
+  await expect(page.locator("#sl-panel")).toBeVisible({ timeout: 60_000 });
 });
