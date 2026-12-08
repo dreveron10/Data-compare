@@ -39,6 +39,18 @@ test("library: delete goes to the trash and restore brings it back", async ({ pa
   await expect(page.locator("#lib-list tr")).toHaveCount(2);
 });
 
+test("library offers Google Drive sign-in and works without it", async ({ page }) => {
+  await page.route("https://accounts.google.com/**", (r) => r.abort()); // no real Google in tests
+  await openSample(page);
+  await save(page, "Drive test");
+  await page.click("#lib-open");
+  await expect(page.locator("#drive-btn")).toHaveText("Sign in with Google");
+  await expect(page.locator("#drive-status")).toContainText("saved in this browser only");
+  await expect(page.locator("#drive-out")).toBeHidden();
+  await expect(page.locator("#lib-list tr")).toHaveCount(2);
+  await expect(page.locator("#lib-list .tag.drv, #lib-list .tag.loc")).toHaveCount(0); // no Drive badges until signed in
+});
+
 test("vehicle card fills from an OpenRocket .ork", async ({ page }) => {
   const xml = `<?xml version="1.0"?><openrocket><rocket><name>Test</name><subcomponents><stage><subcomponents>
 <bodytube><outerradius>0.0762</outerradius><subcomponents><trapezoidfinset><rootchord>0.2032</rootchord><tipchord>0.0762</tipchord><height>0.127</height><thickness>0.00476</thickness><material type="bulk" density="1850">Fiberglass</material></trapezoidfinset></subcomponents></bodytube>

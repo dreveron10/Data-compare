@@ -53,8 +53,11 @@ import { EARTH_ATTRIBUTION } from "./earthAttrib";
 import { evaluate, loadDefaultRecovery, saveDefaultRecovery, type RecoveryConfig } from "./recovery";
 import {
   deleteEntry, refFlights, setRefFlight, listTrash, restoreEntry, trashDaysLeft, trashEntry, exportBackup, getEntry, importBackup, listEntries, newId, putEntry, requestPersistence, storageUse,
+  allEntries, needsUpload, onLibraryChange,
   type LibraryEntry,
 } from "./library";
+import { NeedsSignIn, connectedEmail, currentToken, preloadSignIn, signIn, signOut, wasConnected } from "./drive";
+import { syncLibrary } from "./driveSync";
 
 
 const app = $("app");
@@ -2404,6 +2407,82 @@ function slChip(e: LibraryEntry) {
   const tip = over.length ? `Over the limit when saved: ${over.join(", ")}` : "Every Student Launch check that could run passed when saved";
   return `<span class="tag sl-chip ${over.length ? "bad" : "good"}" title="${escapeHtml(tip)}">SL ${p} ✓${over.length ? ` ${over.length} ✕` : ""}<span class="sr-only">: ${escapeHtml(tip)}</span></span>`;
 }
+// ---------- Google Drive flight log ----------
+let driveBusy = false;
+let driveLast: { at: number; msg: string; ok: boolean } | null = null;
+let driveProgress = "";
+const driveTag = (e: LibraryEntry) => !wasConnected() ? ""
+  : needsUpload(e) ? '<span class="tag loc" title="Not in Google Drive yet: syncs next time">Not synced</span>'
+  : '<span class="tag drv" title="Saved in your DRACO Flight Log folder in Google Drive">Drive</span>';
+const ago = (ms: number) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
+
+async function renderDrive() {
+  const bar = $("drive-bar"), st = $("drive-status"), btn = $<HTMLButtonElement>("drive-btn");
+  const pending = (await allEntries()).filter(needsUpload).length;
+  const connected = wasConnected(), live = !!currentToken();
+  bar.classList.toggle("ok", connected && live && pending === 0 && driveLast?.ok !== false);
+  bar.classList.toggle("warn", connected && ((!live && pending > 0) || driveLast?.ok === false));
+  $("drive-out").hidden = !connected || driveBusy;
+  btn.disabled = driveBusy;
+  if (driveBusy) { st.textContent = driveProgress || "Syncing..."; btn.textContent = "Syncing..."; return; }
+  if (!connected) {
+    st.textContent = "Flights are saved in this browser only. Sign in to keep every flight in a DRACO Flight Log folder in your Drive and open them on any device.";
+    btn.textContent = "Sign in with Google";
+    return;
+  }
+  const who = connectedEmail() ? `${connectedEmail()}. ` : "";
+  const last = driveLast ? (driveLast.ok ? `Synced ${ago(driveLast.at)}. ` : `${driveLast.msg} `) : "";
+  const wait = pending ? `${pending} change${pending === 1 ? "" : "s"} not in Drive yet.` : live ? "Everything is in Drive." : "";
+  st.textContent = `${who}${last}${wait}`;
+  btn.textContent = live ? "Sync now" : "Sync with Drive";
+}
+
+/** sync the library with Drive; interactive = from a click, so the sign-in popup may show */
+async function driveSync(interactive: boolean) {
+  if (driveBusy) return;
+  if (!currentToken()) {
+    if (!interactive) { await renderDrive(); return; }
+    try { await signIn(); } catch (err) {
+      driveLast = { at: Date.now(), msg: `Sign-in did not finish: ${(err as Error).message}.`, ok: false };
+      await renderDrive();
+      return;
+    }
+  }
+  driveBusy = true; driveProgress = "";
+  await renderDrive();
+  try {
+    const r = await syncLibrary(undefined, (done, total, what) => {
+      driveProgress = total ? `${what || "Finishing"} (${Math.min(done + 1, total)} of ${total})` : "Checking Drive...";
+      void renderDrive();
+    });
+    const changed = r.uploaded + r.downloaded + r.removed;
+    driveLast = r.errors.length
+      ? { at: Date.now(), msg: `Sync finished with ${r.errors.length} problem${r.errors.length === 1 ? "" : "s"}: ${r.errors[0]}.`, ok: false }
+      : { at: Date.now(), msg: changed ? `${r.uploaded} up, ${r.downloaded} down` : "", ok: true };
+  } catch (err) {
+    driveLast = { at: Date.now(), msg: err instanceof NeedsSignIn ? "Google sign-in expired." : `Sync failed: ${(err as Error).message}.`, ok: false };
+  } finally {
+    driveBusy = false;
+  }
+  if (libDlg.open) await renderLibrary();
+  await renderDrive();
+}
+
+$("drive-btn").addEventListener("click", () => void driveSync(true));
+$("drive-out").addEventListener("click", async () => {
+  signOut();
+  driveLast = null;
+  await renderDrive();
+  if (libDlg.open) await renderLibrary();
+});
+// a change on this device goes to Drive a few seconds later, when signed in
+let driveTimer: number | undefined;
+onLibraryChange(() => {
+  if (!currentToken()) return;
+  clearTimeout(driveTimer);
+  driveTimer = window.setTimeout(() => void driveSync(false), 3000);
+});
+
 async function renderLibrary() {
   const all = await listEntries();
   const refs = refFlights();
@@ -2439,7 +2518,7 @@ async function renderLibrary() {
       .map((e) => `<tr class="${e.id === currentEntryId ? "current" : ""}${libSel.includes(e.id) ? " sel" : ""}">
         <td class="pick"><input type="checkbox" data-pick="${e.id}" ${libSel.includes(e.id) ? "checked" : ""} aria-label="Select ${escapeHtml(e.name)}" /></td>
         <td>${escapeHtml(e.date || "-")}</td>
-        <td>${hl(e.name)}${e.kind === "sim" ? '<span class="tag">Sim</span>' : ""}${e.stats.hasGps ? '<span class="tag">GPS</span>' : ""}${e.vehicle && refs[vehicleKeyOf(e.vehicle)] === e.id ? '<span class="tag ref-tag">Reference</span>' : ""}${slChip(e)}
+        <td>${hl(e.name)}${driveTag(e)}${e.kind === "sim" ? '<span class="tag">Sim</span>' : ""}${e.stats.hasGps ? '<span class="tag">GPS</span>' : ""}${e.vehicle && refs[vehicleKeyOf(e.vehicle)] === e.id ? '<span class="tag ref-tag">Reference</span>' : ""}${slChip(e)}
           <div class="chips">${e.vehicle ? chipBtn(e.vehicle, "vehicle", hl) : ""}${e.motor ? chipBtn(e.motor, "motor", hl) : ""}${(e.tags ?? []).map((tg) => chipBtn(tg, "tag", hl, "tagc")).join("")}</div></td>
         <td class="num">${show(e.stats.apogee, "ft")}</td>
         <td class="num">${num(e.stats.flightTime, 1)} s</td>
@@ -2542,7 +2621,11 @@ $("lib-search").addEventListener("input", () => renderLibrary());
 $("lib-kind").addEventListener("change", () => renderLibrary());
 $("lib-sort").addEventListener("change", () => renderLibrary());
 
-$("lib-open").addEventListener("click", async () => { libSel = []; renderLibSel(); await renderLibrary(); await renderBackupNudge(); libDlg.showModal(); });
+$("lib-open").addEventListener("click", async () => {
+  preloadSignIn(); // so the sign-in popup opens straight from the button press (phones block late popups)
+  libSel = []; renderLibSel(); await renderLibrary(); await renderBackupNudge(); await renderDrive(); libDlg.showModal();
+  if (currentToken()) void driveSync(false); // bring in flights saved on other devices
+});
 $("lib-together").addEventListener("click", () => openTogether());
 $("lib-selclear").addEventListener("click", async () => { libSel = []; renderLibSel(); await renderLibrary(); });
 $("lib-close").addEventListener("click", () => libDlg.close());

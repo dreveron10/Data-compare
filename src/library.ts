@@ -34,7 +34,16 @@ export interface LibraryEntry {
   marks?: { t: number; text: string }[];
   /** set when moved to the trash (ISO); emptied for good after TRASH_DAYS */
   deletedAt?: string;
+  /** last change on this device (ISO); compared with Google Drive when syncing */
+  updatedAt?: string;
+  /** updatedAt of the version last synced with Google Drive; differs from updatedAt when there are unsynced changes */
+  driveRev?: string;
 }
+
+/** this entry's revision: when it last changed */
+export const revOf = (e: LibraryEntry) => e.updatedAt ?? e.savedAt;
+/** true when the entry has changes Google Drive doesn't have yet */
+export const needsUpload = (e: LibraryEntry) => e.driveRev !== revOf(e);
 
 export const TRASH_DAYS = 30;
 
@@ -60,7 +69,8 @@ async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBReq
   });
 }
 
-const allEntries = () => tx<LibraryEntry[]>("readonly", (s) => s.getAll());
+/** every entry, trash included */
+export const allEntries = () => tx<LibraryEntry[]>("readonly", (s) => s.getAll());
 
 /** Saved flights and sims, not counting the trash. */
 export async function listEntries(): Promise<LibraryEntry[]> {
@@ -69,9 +79,38 @@ export async function listEntries(): Promise<LibraryEntry[]> {
 }
 
 export const getEntry = (id: string) => tx<LibraryEntry | undefined>("readonly", (s) => s.get(id));
-export const putEntry = (e: LibraryEntry) => tx("readwrite", (s) => s.put(e));
+/** Save a change made on this device: it gets a new revision, and Drive sync picks it up. */
+export async function putEntry(e: LibraryEntry) {
+  let at = new Date().toISOString();
+  if (e.driveRev && at <= e.driveRev) at = new Date(Date.parse(e.driveRev) + 1).toISOString(); // keep revisions moving forward
+  const r = await tx("readwrite", (s) => s.put({ ...e, updatedAt: at }));
+  for (const fn of changeListeners) fn();
+  return r;
+}
+/** Store an entry exactly as given (used by Drive sync, so it does not count as a local change). */
+export const putEntryAsIs = (e: LibraryEntry) => tx("readwrite", (s) => s.put(e));
+const changeListeners: (() => void)[] = [];
+/** called after every local change to the library */
+export function onLibraryChange(fn: () => void) { changeListeners.push(fn); }
 /** Removes an entry for good. The library's Delete button uses trashEntry instead. */
-export const deleteEntry = (id: string) => tx("readwrite", (s) => s.delete(id));
+export async function deleteEntry(id: string) {
+  const e = await getEntry(id);
+  if (e?.driveRev) addTombstone(id); // also remove it from Google Drive at the next sync
+  return tx("readwrite", (s) => s.delete(id));
+}
+
+// ids deleted for good here that still have a copy in Google Drive
+const TOMB_KEY = "dc.driveDeleted";
+export function tombstones(): string[] {
+  try { return JSON.parse(localStorage.getItem(TOMB_KEY) || "[]") as string[]; } catch { return []; }
+}
+function addTombstone(id: string) {
+  const t = new Set(tombstones()); t.add(id);
+  try { localStorage.setItem(TOMB_KEY, JSON.stringify([...t])); } catch { /* ignore */ }
+}
+export function clearTombstone(id: string) {
+  try { localStorage.setItem(TOMB_KEY, JSON.stringify(tombstones().filter((x) => x !== id))); } catch { /* ignore */ }
+}
 
 /** Move to the trash; it can be restored for TRASH_DAYS days. */
 export async function trashEntry(id: string) {
