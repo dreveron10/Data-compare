@@ -169,3 +169,16 @@ test("open a folder: several flights ask which one", async ({ page }) => {
   await page.locator("#folder-list button").first().click();
   await expect(page.locator("#sl-panel")).toBeVisible({ timeout: 60_000 });
 });
+
+test("temperature-corrected baro: looks up the pad temperature and compares with GPS", async ({ page }) => {
+  await page.route(/open-meteo\.com/, (r) => r.fulfill({ json: { hourly: { time: Array.from({ length: 24 }, (_, h) => `2026-04-26T${String(h).padStart(2, "0")}:00`), temperature_2m: Array(24).fill(26.1) } } }));
+  await openSample(page);
+  await expect(page.locator("#tc")).toBeVisible();
+  await expect(page.locator("#tc-temp")).toHaveValue("26.1");
+  await expect(page.locator("#tc-table")).toContainText("From pad temperature");
+  await expect(page.locator("#tc-table")).toContainText("Measured from GPS");
+  await expect(page.locator("#tc-chart canvas")).toHaveCount(1);
+  await page.fill("#tc-temp", "15");
+  await page.locator("#tc-temp").press("Enter");
+  await expect(page.locator("#tc-src")).toContainText("typed in");
+});

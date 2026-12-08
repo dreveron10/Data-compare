@@ -279,6 +279,19 @@
             <div class="muted small" id="gps-alt-sub"></div>
             <div id="gps-alt-chart"></div>
           </div>
+          <div id="tc" hidden>
+            <h3 class="sub-h">Temperature-corrected baro</h3>
+            <div class="muted small" id="tc-sub"></div>
+            <div class="tc-row">
+              <label for="tc-temp">Pad air temperature</label>
+              <input type="number" id="tc-temp" step="0.1" inputmode="decimal" /> <span class="muted small">°C</span>
+              <button class="btn small-btn" id="tc-fetch" type="button" title="Look up the air temperature at the pad and launch time">Look up</button>
+            </div>
+            <div class="muted small" id="tc-src"></div>
+            <table class="metrics cmp" id="tc-table"></table>
+            <div id="tc-chart"></div>
+            <div id="tc-diff"></div>
+          </div>
           <div class="offset-row">
             <label for="gps-offset">GPS time offset</label>
             <input type="number" id="gps-offset" step="0.01" /> <span class="muted small">s</span>

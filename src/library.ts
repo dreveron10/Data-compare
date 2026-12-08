@@ -32,6 +32,8 @@ export interface LibraryEntry {
   recovery?: RecoveryConfig;
   /** notes pinned to moments in the flight (s, flight time) */
   marks?: { t: number; text: string }[];
+  /** pad air temperature for the baro temperature correction (°C) and where it came from */
+  padTemp?: { c: number; source: string };
   /** set when moved to the trash (ISO); emptied for good after TRASH_DAYS */
   deletedAt?: string;
   /** last change on this device (ISO); compared with Google Drive when syncing */
