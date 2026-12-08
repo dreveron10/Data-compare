@@ -59,7 +59,10 @@ import {
 import { NeedsSignIn, connectedEmail, currentToken, preloadSignIn, signIn, signOut, wasConnected } from "./drive";
 import { syncLibrary } from "./driveSync";
 import { filesFromDrop, groupFlights, sortFolder, type FlightGroup } from "./folder";
-import { fetchPadTemp, kFromGps, kFromTemp } from "./tempCorr";
+import { fetchPadTemp, kFromTemp } from "./tempCorr";
+import { STD_LAPSE, isaFtFromPa, type Atmosphere, type LapseFit } from "./baroAlt";
+import { labCompute, labCsv, labLapseFit, lrWithFixedColumn, resampleTo, type LabInput } from "./altLab";
+import { AltLabView, type LabState } from "./altLabView";
 
 
 const app = $("app");
@@ -122,7 +125,13 @@ let recovery: RecoveryConfig = loadDefaultRecovery();
 /** pad air temperature used for the correction, and where it came from; kept with the saved flight */
 let padTemp: { c: number; source: string } | null = null;
 let tcFetching = false;
-let tcPlots: uPlot[] = [];
+/** Altitude Lab: lapse rate (°C/km), whether the fixed altitude is in use across the site, last GPS fit */
+let lapse = STD_LAPSE;
+let fixOn = false;
+let labFit: LapseFit | null = null;
+let labError = "";
+/** the flight whose lab settings are loaded, so a re-analysis does not load them again */
+let labFor: BlueRavenFlight | null = null;
 
 // ---------- Earth view (terrain + imagery) ----------
 let satOn = true;
@@ -185,6 +194,7 @@ async function loadFiles(files: InFile[], entryId?: string, entryName?: string) 
     $("save-open").hidden = false;
     $("report-open").hidden = false;
     $("ov-open").hidden = false;
+    $("al-open").hidden = false;
     $("share-open").hidden = false;
     $("save-open").textContent = entryId ? "Edit saved flight" : "Save flight";
     showFlight();
@@ -401,7 +411,7 @@ function renderRedundancy() {
   }).join("");
 }
 function renderCompare() {
-  renderTempCorr(); // its table lists the comparisons with the correction applied
+  renderLab(); // its table lists the comparisons
   $("cmp-panel").hidden = !A;
   $("cmp-clear").hidden = cmps.length === 0;
   $("cmp-csv").hidden = cmps.length === 0;
@@ -595,6 +605,7 @@ function renderFlightBar() {
     apoT !== undefined && flight.lr ? `Apogee ${show(A.altSmooth[indexAt(flight.lr.t, apoT)], "ft")}` : "",
     lift !== undefined && land !== undefined ? `${(land - lift).toFixed(1)} s flight` : "",
     `Blue Raven${sn ? ` ${sn}` : ""}${fnum ? `, flight ${fnum}` : ""}`,
+    A.baroFix ? "Temperature-fixed altitudes" : "",
   ].filter(Boolean);
   el.innerHTML = flightBarHtml({ name: title, state: currentEntryId ? "saved" : currentSample ? "sample" : "unsaved", facts, sources: flightSources() }, fbOpen);
   el.hidden = false;
@@ -1344,7 +1355,7 @@ function renderGps() {
     </div>`;
   $<HTMLInputElement>("gps-offset").value = g.offset.toFixed(2);
   renderAltAgree();
-  renderTempCorr();
+  renderLabLink();
 }
 
 // ---------- temperature-corrected baro against GPS ----------
@@ -1356,125 +1367,167 @@ async function lookUpPadTemp(auto: boolean) {
   if (!gp || when === null || tcFetching) return;
   if (auto && navigator.onLine === false) return;
   tcFetching = true;
-  $("tc-src").textContent = "Looking up the pad temperature...";
+  labError = "";
+  renderLab();
   const forFlight = flight;
   try {
     const w = await fetchPadTemp(gp.padLat, gp.padLon, when);
     if (flight !== forFlight) return; // another flight was opened meanwhile
-    padTemp = { c: Math.round(w.tempC * 10) / 10, source: `${w.source}, at the pad and launch hour` };
-    void savePadTemp();
+    tcFetching = false;
+    setPadTemp({ c: Math.round(w.tempC * 10) / 10, source: `${w.source}, at the pad and launch hour` });
   } catch (e) {
-    if (flight === forFlight) $("tc-src").textContent = `Could not look up the temperature (${(e as Error).message}). Type the pad air temperature instead.`;
-    return;
+    if (flight === forFlight) labError = `Could not look up the temperature (${(e as Error).message}). Type the pad air temperature instead.`;
   } finally { tcFetching = false; }
-  renderTempCorr();
+  renderLab();
 }
-async function savePadTemp() {
+
+// ---------- Altitude Lab: baro altitude worked out again with the day's air, against the GPS ----------
+const labKey = () => `dc.lab.${flight?.name ?? ""}`;
+const labAtm = (): Atmosphere | null => (padTemp ? { padTempC: padTemp.c, lapse } : null);
+/** the atmosphere the analysis should use: only when the switch is on and a temperature is known */
+const activeFix = (): Atmosphere | undefined => (fixOn ? labAtm() ?? undefined : undefined);
+
+async function saveLabPrefs() {
+  const prefs = { lapse, on: fixOn };
+  try { localStorage.setItem(labKey(), JSON.stringify({ ...prefs, padTemp })); } catch { /* private mode */ }
   if (!currentEntryId) return;
   const e = await getEntry(currentEntryId);
-  if (e) await putEntry({ ...e, padTemp: padTemp ?? undefined });
+  if (e) await putEntry({ ...e, padTemp: padTemp ?? undefined, baroFix: prefs });
 }
+/** on opening a flight: its saved temperature, lapse rate and switch; then the weather lookup if none */
 async function loadPadTemp() {
-  padTemp = null;
-  if (currentEntryId) padTemp = (await getEntry(currentEntryId))?.padTemp ?? null;
-  renderTempCorr();
+  if (labFor === flight) { renderLab(); return; } // same flight, analysed again
+  const forFlight = flight;
+  labFor = flight ?? null;
+  padTemp = null; lapse = STD_LAPSE; fixOn = false; labFit = null; labError = "";
+  let saved: { padTemp?: { c: number; source: string } | null; lapse?: number; on?: boolean } | undefined;
+  if (currentEntryId) {
+    const e = await getEntry(currentEntryId);
+    if (e) saved = { padTemp: e.padTemp, ...e.baroFix };
+  } else {
+    try { saved = JSON.parse(localStorage.getItem(labKey()) ?? "null") ?? undefined; } catch { /* ignore */ }
+  }
+  if (flight !== forFlight) return;
+  if (saved?.padTemp && Number.isFinite(saved.padTemp.c)) padTemp = saved.padTemp;
+  if (typeof saved?.lapse === "number" && saved.lapse >= 0 && saved.lapse <= 12) lapse = saved.lapse;
+  if (saved?.on && padTemp) { fixOn = true; reanalyze(); }
+  renderLab();
   if (!padTemp && flight?.gps) void lookUpPadTemp(true);
 }
-
-function renderTempCorr() {
-  const g = A?.gps, lr = flight?.lr, gp = flight?.gps;
-  const box = $("tc");
-  box.hidden = !g || !lr || !gp;
-  for (const p of tcPlots) p.destroy();
-  tcPlots = [];
-  if (!g || !lr || !gp || !A) return;
-  const ev = (k: string) => A!.events.find((e) => e.key === k)?.t;
-  const apoT = ev("apogee") ?? g.apogeeT, land = ev("landing") ?? A.tEnd, mainT = ev("fire_Main");
-  const elevM = gp.padAsl * 0.3048;
-  const kT = padTemp ? kFromTemp(padTemp.c, elevM) : null;
-  const fit = kFromGps(lr.t, A.altSmooth, g.altOnLR, apoT + 3, land - 3, mainT !== undefined ? [mainT - 2, mainT + 5] : null);
-  const k = kT ?? fit?.k ?? null;
-  const bay = lr.tempF.length ? lr.tempF[0] : null;
-  $("tc-sub").textContent = "A baro altimeter assumes a standard 15 °C (59 °F) day, so in warm air it reads low. k is that error: true height ≈ k × baro. It is worked out from the pad air temperature and, separately, measured from GPS against baro under the parachutes, where both move slowly. Only this card uses it; the rest of the site shows what the altimeter read.";
-  const inp = $<HTMLInputElement>("tc-temp");
-  if (document.activeElement !== inp) inp.value = padTemp ? padTemp.c.toFixed(1) : "";
-  if (!tcFetching) {
-    $("tc-src").textContent = padTemp
-      ? `${cToF(padTemp.c).toFixed(1)} °F. Source: ${padTemp.source}. Pad elevation ${show(gp.padAsl, "ft")} (GPS).${bay !== null ? ` For reference, the Blue Raven bay read ${bay.toFixed(1)} °F on the pad; the bay runs warmer than the air, so it is not used.` : ""}`
-      : `No pad temperature yet. Press Look up, or type it in.${bay !== null ? ` The Blue Raven bay read ${bay.toFixed(1)} °F on the pad, but the bay runs warmer than the air.` : ""}`;
-  }
-  const apoRaw = A.altSmooth[indexAt(lr.t, apoT)];
-  const gpsApo = g.apogeeAgl;
-  const f3 = (v: number | null | undefined) => (v === null || v === undefined || !Number.isFinite(v) ? "-" : v.toFixed(4));
-  const pct = (v: number) => `${v >= 0 ? "+" : ""}${(100 * v).toFixed(1)}%`;
-  const vs = (v: number | null) => v === null ? "" : `<span class="diff${Math.abs(v - gpsApo) / gpsApo > 0.02 ? " big" : ""}">${v - gpsApo >= 0 ? "+" : ""}${fmt(v - gpsApo, "ft")}</span>`;
-  const row = (label: string, a: string, b: string, note = "") => `<tr${note ? ` title="${escapeHtml(note)}"` : ""}><td>${label}</td><td>${a}</td><td>${b}</td></tr>`;
-  const rows = [
-    `<tr><th>Correction</th><th>k</th><th>Error at apogee</th></tr>`,
-    row("From pad temperature", f3(kT), kT ? pct(kT - 1) : "-", "k = (T pad + 273.15) / (288.15 − 0.0065 × pad elevation in m)"),
-    row("Measured from GPS, under canopy", f3(fit?.k), fit ? pct(fit.k - 1) : "Not enough descent data", fit ? `GPS = k × baro, ${fit.n} samples from apogee + 3 s to landing − 3 s, main deployment left out; GPS scatters ±${fit.rms.toFixed(0)} ft about the fit` : ""),
-    `<tr><th>Apogee</th><th>${cu("ft")} AGL</th><th>vs GPS</th></tr>`,
-    row("Blue Raven baro, as read", fmt(apoRaw, "ft"), vs(apoRaw)),
-    kT ? row("Blue Raven baro × k (temperature)", fmt(apoRaw * kT, "ft"), vs(apoRaw * kT)) : "",
-    fit ? row("Blue Raven baro × k (GPS)", fmt(apoRaw * fit.k, "ft"), vs(apoRaw * fit.k)) : "",
-    row("GPS", fmt(gpsApo, "ft"), ""),
-  ];
-  // other altimeters and sims being compared
-  if (k !== null) {
-    for (const c of cmps) {
-      const a = c.trace.key.apogee;
-      if (a === null || a === undefined || !Number.isFinite(a)) continue;
-      if (c.trace.kind === "flight") {
-        rows.push(row(`${escapeHtml(c.trace.name)}, as read`, fmt(a, "ft"), vs(a)));
-        rows.push(row(`${escapeHtml(c.trace.name)} × k`, fmt(a * k, "ft"), vs(a * k), `the ${kT ? "temperature" : "GPS"} k applied to this altimeter too`));
-      } else {
-        rows.push(row(`${escapeHtml(c.trace.name)}: what the altimeter would read`, fmt(a / k, "ft"), `sim true height ${fmt(a, "ft")}`, "A sim gives true height. Divided by k, it becomes what a baro altimeter would report on a day like this one."));
-      }
-    }
-  }
-  $("tc-table").innerHTML = rows.join("");
-  if (k === null) { $("tc-chart").innerHTML = ""; $("tc-diff").innerHTML = ""; return; }
-
-  // altitude chart: baro as read, baro × k, GPS; then GPS minus corrected baro
-  const t: number[] = [], raw: (number | null)[] = [], cor: (number | null)[] = [], gpsS: (number | null)[] = [], diff: (number | null)[] = [];
-  const lift = ev("liftoff") ?? 0;
-  for (let i = 0; i < lr.n; i += 2) {
-    if (lr.t[i] < lift - 2 || lr.t[i] > land + 5) continue;
-    const b = A.altSmooth[i], gg = g.altOnLR[i];
-    t.push(lr.t[i]);
-    raw.push(conv(b, "ft")[0]);
-    cor.push(conv(b * k, "ft")[0]);
-    gpsS.push(Number.isFinite(gg) ? conv(gg, "ft")[0] : null);
-    diff.push(Number.isFinite(gg) ? conv(gg - b * k, "ft")[0] : null);
-  }
-  const ax = (label: string) => ({ stroke: axisColor(), label, labelSize: 20, size: 44, grid: { stroke: gridColor(), width: 1 }, font: "11px Barlow, system-ui", labelFont: "11px Barlow, system-ui" });
-  const host = $("tc-chart"), host2 = $("tc-diff");
-  host.innerHTML = ""; host2.innerHTML = "";
-  const w = Math.max(220, host.clientWidth || 320);
-  tcPlots.push(new uPlot({
-    width: w, height: 170, cursor: { y: false }, scales: { x: { time: false } },
-    legend: { show: true, live: false },
-    axes: [{ ...ax("Flight time (s)"), size: 34 }, ax(`Altitude (${cu("ft")} AGL)`)],
-    series: [{}, { label: "Baro as read", stroke: "#8fa0bd", width: 1.2, dash: [4, 3], points: { show: false } },
-      { label: "Baro × k", stroke: "#6cc4ff", width: 1.6, points: { show: false } },
-      { label: "GPS", stroke: "#ff7a1a", width: 1.4, points: { show: false } }],
-  }, [t, raw, cor, gpsS], host));
-  tcPlots.push(new uPlot({
-    width: w, height: 130, cursor: { y: false }, legend: { show: false },
-    // the baro lags during boost by a few hundred feet; clip that so the descent detail shows
-    scales: { x: { time: false }, y: { range: (_u, lo, hi) => { const c = conv(150, "ft")[0]; return [Math.max(lo, -c), Math.min(Math.max(hi, 10), c)]; } } },
-    axes: [{ ...ax("Flight time (s)"), size: 34 }, ax(`GPS − baro × k (${cu("ft")})`)],
-    series: [{}, { stroke: "#7bd88f", width: 1.4, points: { show: false } }],
-  }, [t, diff], host2));
+function setPadTemp(v: { c: number; source: string } | null) {
+  padTemp = v;
+  labFit = null; labError = "";
+  const wasOn = fixOn;
+  if (!v) fixOn = false;
+  void saveLabPrefs();
+  if (wasOn) reanalyze(); else renderLab();
+}
+function setLapse(l: number) {
+  lapse = Math.round(l * 10) / 10;
+  void saveLabPrefs();
+  if (fixOn) reanalyze(); else renderLab();
 }
 
-$<HTMLInputElement>("tc-temp").addEventListener("change", (e) => {
-  const v = parseFloat((e.target as HTMLInputElement).value);
-  padTemp = Number.isFinite(v) && v > -60 && v < 60 ? { c: v, source: "typed in" } : null;
-  void savePadTemp();
-  renderTempCorr();
+/** everything the lab compares, on the Blue Raven's low-rate clock */
+function labData(): LabInput | null {
+  if (!A || !flight?.lr) return null;
+  const lr = flight.lr;
+  const ev = (k: string) => A!.events.find((e) => e.key === k)?.t;
+  const lift = ev("liftoff") ?? 0;
+  const alts: LabInput["alts"] = [{ id: "br", name: "Blue Raven", color: "#5cc8ff", raw: A.altAsRead, padIsaFt: A.padAsl }];
+  const sims: LabInput["sims"] = [];
+  for (const c of cmps) {
+    if (c.trace.kind === "sim") {
+      const a = c.trace.key.apogee;
+      if (a !== null && a !== undefined && Number.isFinite(a)) sims.push({ name: c.trace.name, apogee: a });
+      continue;
+    }
+    if (!c.trace.alt) continue;
+    // its own pad pressure when the log has it; the pad is the same, so the Blue Raven's otherwise
+    let pad = c.src?.analysis.padAsl ?? A.padAsl;
+    const eep = c.files.find(isEeprom);
+    if (eep?.text) { try { pad = isaFtFromPa(parseAltosEeprom(eep.text, eep.name).info.groundPa); } catch { /* keep the Blue Raven's */ } }
+    alts.push({ id: c.id, name: c.trace.name, color: c.color, raw: resampleTo(lr.t, c.trace.t, c.trace.alt, lift + c.offset), padIsaFt: pad });
+  }
+  return {
+    t: lr.t, liftoff: lift, apogee: ev("apogee") ?? A.gps?.apogeeT ?? lift, landing: ev("landing") ?? A.tEnd, main: ev("fire_Main") ?? null,
+    gps: A.gps?.altOnLR ?? null, alts, sims,
+  };
+}
+function labState(): LabState | null {
+  const input = labData();
+  if (!input || !flight?.lr) return null;
+  const lr = flight.lr;
+  return {
+    flightName: flightTitle(), input, result: labCompute(input, labAtm()),
+    tempC: padTemp?.c ?? null, tempSource: padTemp?.source ?? "",
+    canLookup: !!flight.gps && launchUtc() !== null, lookingUp: tcFetching, lookupError: labError,
+    bayF: lr.tempF.length ? lr.tempF[0] : null,
+    lapse, fit: labFit,
+    kTemp: padTemp ? kFromTemp(padTemp.c, A!.padAsl * 0.3048) : null,
+    applied: !!A!.baroFix, hasLrFile: lastFiles.some((f) => fileKind(f) === "lr" && !!f.text),
+  };
+}
+const alDlg = $<HTMLDialogElement>("al-dialog");
+const altLab = new AltLabView($("al-root"), {
+  close: () => alDlg.close(),
+  setTemp: (c) => setPadTemp(c === null ? null : { c, source: "typed in" }),
+  lookup: () => void lookUpPadTemp(false),
+  setLapse,
+  fitLapse: () => {
+    const d = labData();
+    if (!d || !padTemp) return;
+    labFit = labLapseFit(d, padTemp.c);
+    if (labFit) setLapse(labFit.lapse); else renderLab();
+  },
+  setApplied: (on) => {
+    fixOn = on && !!padTemp;
+    void saveLabPrefs();
+    reanalyze();
+  },
+  download: (kind) => {
+    const d = labData(), atm = labAtm();
+    if (!d || !A) return;
+    const slug = fileSlug(currentEntryName ?? flight?.gps?.name ?? flight?.name ?? "flight");
+    if (kind === "all") {
+      downloadBlob(`${slug}-altitude-lab.csv`, new Blob([labCsv(d, labCompute(d, atm), atm)], { type: "text/csv" }));
+    } else {
+      const f = lastFiles.find((x) => fileKind(x) === "lr" && !!x.text);
+      const out = f && atm ? lrWithFixedColumn(f.text!, A.padAsl, atm) : null;
+      if (out) downloadBlob(f!.name.replace(/\.csv$/i, "") + "-fixed.csv", new Blob([out], { type: "text/csv" }));
+    }
+  },
 });
-$("tc-fetch").addEventListener("click", () => void lookUpPadTemp(false));
+function renderLab() {
+  renderLabLink();
+  if (!alDlg.open) return;
+  const st = labState();
+  if (st) altLab.show(st); else alDlg.close();
+}
+function openLab() {
+  const st = labState();
+  if (!st) return;
+  alDlg.showModal();
+  altLab.show(st);
+}
+$("al-open").addEventListener("click", openLab);
+$("tc-open").addEventListener("click", openLab);
+alDlg.addEventListener("close", () => altLab.hide());
+onThemeChange(() => altLab.redraw());
+onUnitsChange(() => renderLab());
+
+/** the short pointer in the GPS panel: the headline numbers and the way into the lab */
+function renderLabLink() {
+  const box = $("tc");
+  const st = A?.gps && flight?.lr ? labState() : null;
+  box.hidden = !st;
+  if (!st) return;
+  const br = st.result.rows[0], gpsApo = st.result.gpsApo;
+  const off = (v: number) => `${v >= 0 ? "+" : "−"}${show(Math.abs(v), "ft")}`;
+  $("tc-sub").textContent = br?.apoFixed != null && br.apoRaw != null && gpsApo !== null
+    ? `In ${padTemp!.c.toFixed(1)} °C air (${cToF(padTemp!.c).toFixed(1)} °F) the Blue Raven's ${show(br.apoRaw, "ft")} apogee is really ${show(br.apoFixed, "ft")} (k = ${(br.kApplied ?? 1).toFixed(3)}), ${off(br.apoFixed - gpsApo)} from the GPS instead of ${off(br.apoRaw - gpsApo)}.${A!.baroFix ? " The site is showing the fixed altitude." : ""}`
+    : "A baro altimeter assumes a standard 15 °C (59 °F) day, so in warm air it reads low. The Altitude Lab works the reading out again with the day's real air and checks it against the GPS.";
+}
 
 // ---------- GPS against baro altitude over the flight ----------
 let altPlot: uPlot | undefined;
@@ -1540,7 +1593,7 @@ function reanalyze() {
   if (!flight) return;
   const keep = t;
   try {
-    A = analyze(flight, { gpsOffset: gpsOffsetOverride });
+    A = analyze(flight, { gpsOffset: gpsOffsetOverride, baroFix: activeFix() });
     showWarnings(A.warnings);
     showFlight();
     seek(keep);
@@ -2447,6 +2500,7 @@ $("save-form").addEventListener("submit", async (e) => {
     recovery,
     marks,
     padTemp: padTemp ?? undefined,
+    baroFix: { lapse, on: fixOn },
   };
   try {
     await putEntry(entry);

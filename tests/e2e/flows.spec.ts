@@ -170,15 +170,34 @@ test("open a folder: several flights ask which one", async ({ page }) => {
   await expect(page.locator("#sl-panel")).toBeVisible({ timeout: 60_000 });
 });
 
-test("temperature-corrected baro: looks up the pad temperature and compares with GPS", async ({ page }) => {
+test("altitude lab: fixes the baro with the pad temperature and applies it across the site", async ({ page }) => {
   await page.route(/open-meteo\.com/, (r) => r.fulfill({ json: { hourly: { time: Array.from({ length: 24 }, (_, h) => `2026-04-26T${String(h).padStart(2, "0")}:00`), temperature_2m: Array(24).fill(26.1) } } }));
   await openSample(page);
-  await expect(page.locator("#tc")).toBeVisible();
-  await expect(page.locator("#tc-temp")).toHaveValue("26.1");
-  await expect(page.locator("#tc-table")).toContainText("From pad temperature");
-  await expect(page.locator("#tc-table")).toContainText("Measured from GPS");
-  await expect(page.locator("#tc-chart canvas")).toHaveCount(1);
-  await page.fill("#tc-temp", "15");
-  await page.locator("#tc-temp").press("Enter");
-  await expect(page.locator("#tc-src")).toContainText("typed in");
+  await expect(page.locator("#tc-sub")).toContainText("26.1 °C");
+  await page.click("#al-open");
+  await expect(page.locator("#al-dialog")).toBeVisible();
+  await expect(page.locator("#al-temp")).toHaveValue("26.1");
+  await expect(page.locator(".al-table")).toContainText("Blue Raven, fixed");
+  await expect(page.locator(".al-table")).toContainText("GPS");
+  await expect(page.locator("#al-main canvas")).toHaveCount(1);
+  await expect(page.locator("#al-diff canvas")).toHaveCount(1);
+  // a typed temperature replaces the looked-up one
+  await page.fill("#al-temp", "15");
+  await page.locator("#al-temp").press("Tab");
+  await expect(page.locator(".al-card").first()).toContainText("typed in");
+  await page.fill("#al-temp", "26.1");
+  await page.locator("#al-temp").press("Tab");
+  await page.click('[data-al="fit"]');
+  await expect(page.locator(".al-card").first()).toContainText("Best fit to the GPS");
+  // the switch: the whole site moves to the fixed altitude, and back
+  const before = await page.locator("#flight-bar").innerText();
+  await page.check("#al-apply");
+  await expect(page.locator("#flight-bar")).toContainText("Temperature-fixed altitudes");
+  expect(await page.locator("#flight-bar").innerText()).not.toBe(before);
+  await expect(page.locator("#al-apply")).toBeChecked();
+  const dl = page.waitForEvent("download");
+  await page.click('[data-al="dl-lr"]');
+  expect((await dl).suggestedFilename()).toMatch(/-fixed\.csv$/);
+  await page.uncheck("#al-apply");
+  await expect(page.locator("#flight-bar")).not.toContainText("Temperature-fixed altitudes");
 });

@@ -34,6 +34,8 @@ export interface LibraryEntry {
   marks?: { t: number; text: string }[];
   /** pad air temperature for the baro temperature correction (°C) and where it came from */
   padTemp?: { c: number; source: string };
+  /** Altitude Lab: lapse rate (°C/km) and whether the fixed altitude is in use across the site */
+  baroFix?: { lapse: number; on: boolean };
   /** set when moved to the trash (ISO); emptied for good after TRASH_DAYS */
   deletedAt?: string;
   /** last change on this device (ISO); compared with Google Drive when syncing */

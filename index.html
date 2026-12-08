@@ -25,6 +25,7 @@
         <button class="btn icon sm theme-btn" id="theme-btn" type="button" aria-label="Switch to light theme">☀</button>
         <button class="btn" id="lib-open">Library</button>
         <button class="btn" id="ov-open" hidden title="All altimeters on one chart, with controls to line them up and a difference chart">Overlay</button>
+        <button class="btn" id="al-open" hidden title="Baro altitude worked out again with the day's temperature, every altimeter against the GPS">Altitude Lab</button>
         <button class="btn" id="save-open" hidden>Save flight</button>
         <button class="btn" id="report-open" hidden>Print report</button>
         <button class="btn" id="about-open" title="How the numbers are made">Methods</button>
@@ -283,14 +284,8 @@
             <h3 class="sub-h">Temperature-corrected baro</h3>
             <div class="muted small" id="tc-sub"></div>
             <div class="tc-row">
-              <label for="tc-temp">Pad air temperature</label>
-              <input type="number" id="tc-temp" step="0.1" inputmode="decimal" /> <span class="muted small">°C</span>
-              <button class="btn small-btn" id="tc-fetch" type="button" title="Look up the air temperature at the pad and launch time">Look up</button>
+              <button class="btn small-btn" id="tc-open" type="button">Open the Altitude Lab</button>
             </div>
-            <div class="muted small" id="tc-src"></div>
-            <table class="metrics cmp" id="tc-table"></table>
-            <div id="tc-chart"></div>
-            <div id="tc-diff"></div>
           </div>
           <div class="offset-row">
             <label for="gps-offset">GPS time offset</label>
@@ -583,6 +578,10 @@
           <button class="btn small-btn" id="lib-export">Export backup</button>
         </span>
       </div>
+    </dialog>
+
+    <dialog id="al-dialog" class="dlg ov" aria-labelledby="al-title">
+      <div id="al-root"></div>
     </dialog>
 
     <dialog id="ov-dialog" class="dlg ov" aria-labelledby="ov-title">

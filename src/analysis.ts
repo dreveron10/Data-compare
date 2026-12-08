@@ -1,6 +1,7 @@
 // Flight analysis: events, metrics, and the 3D frame alignment used by the replay.
 
 import { Matrix4, Quaternion, Vector3 } from "three";
+import { fixReading, type Atmosphere } from "./baroAlt";
 import type { BlueRavenFlight, Channel, HRData, LRData } from "./parsers/blueRaven";
 import type { GpsData } from "./parsers/featherweightGps";
 import { CHANNELS } from "./parsers/blueRaven";
@@ -28,6 +29,10 @@ export interface Analysis {
   metrics: Metric[];
   // derived LR series
   altSmooth: Float32Array;
+  /** filtered baro altitude exactly as the altimeter read it (same as altSmooth unless baroFix is on) */
+  altAsRead: Float32Array;
+  /** set when altSmooth and everything derived from it use a temperature-fixed altitude */
+  baroFix?: Atmosphere;
   baroVel: Float32Array;
   totalVel: Float32Array;
   // derived HR series
@@ -167,6 +172,8 @@ const v3 = (a: ArrayLike<number>, i: number) => new Vector3(a[i * 3], a[i * 3 + 
 export interface AnalyzeOptions {
   /** force the GPS time offset (s); auto-detected when omitted */
   gpsOffset?: number;
+  /** work the baro altitude out again with this pad temperature and lapse rate, and use it everywhere */
+  baroFix?: Atmosphere;
 }
 
 export function analyze(f: BlueRavenFlight, opts: AnalyzeOptions = {}): Analysis {
@@ -179,6 +186,12 @@ export function analyze(f: BlueRavenFlight, opts: AnalyzeOptions = {}): Analysis
   const padAsl = f.summary?.num["Pad altitude ASL"] ?? lr.baroAsl[0] - lr.baroAgl[0];
   const agl = new Float32Array(lr.n);
   for (let i = 0; i < lr.n; i++) agl[i] = lr.baroAsl[i] - padAsl;
+  // what the altimeter itself read, filtered the same way as altSmooth below
+  const altAsRead = movingAvg(runningMedian(agl, 25), 5);
+  if (opts.baroFix) {
+    for (let i = 0; i < lr.n; i++) agl[i] = fixReading(agl[i], padAsl, opts.baroFix);
+    warnings.push(`Altitudes are temperature-fixed (pad ${opts.baroFix.padTempC.toFixed(1)} °C, ${opts.baroFix.lapse.toFixed(1)} °C/km): they show true height, not what the altimeter read, so deployment altitudes sit above the altimeter's settings. Turn it off in the Altitude Lab.`);
+  }
   // 1 s running median (kills ejection pressure spikes, no lag on steady climbs) then 0.2 s average
   const altSmooth = movingAvg(runningMedian(agl, 25), 5);
   const baroVel = derivative(lr.t, altSmooth, 12); // ~0.5 s span
@@ -410,7 +423,7 @@ export function analyze(f: BlueRavenFlight, opts: AnalyzeOptions = {}): Analysis
     gps: gpsA,
     tStart: Math.max(lr.t[0], hr ? hr.t[0] : -Infinity),
     tEnd: Math.min(lr.t[lr.n - 1], hr ? hr.t[hr.n - 1] : Infinity),
-    events: ev, padAsl, metrics, altSmooth, baroVel, totalVel, axialAccel, accelMag, rollRate, frame,
+    events: ev, padAsl, metrics, altSmooth, altAsRead, baroFix: opts.baroFix, baroVel, totalVel, axialAccel, accelMag, rollRate, frame,
     path: { t: lr.t, x: px, y: py, z: pz, apogeeIdx: iApo },
     warnings,
   };

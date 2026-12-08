@@ -804,5 +804,38 @@ button.chipline:hover { border-color: var(--line); color: var(--ink, inherit); }
 
 /* temperature-corrected baro */
 .tc-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
-.tc-row input { width: 80px; }
-#tc-table { margin-top: 8px; }
+
+/* Altitude Lab */
+.al-card { border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); padding: 12px 14px 14px; margin-top: 12px; }
+.al-card h4 { margin: 0 0 8px; font-size: 14px; letter-spacing: 0.02em; }
+.al-card p { margin: 6px 0 0; max-width: 92ch; }
+.al-set { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px 24px; }
+.al-fld > label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.al-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.al-inline input[type="number"] { width: 84px; text-align: right; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 14px; font-variant-numeric: tabular-nums; }
+.al-inline .chip { background: var(--panel); white-space: nowrap; }
+.al-custom { display: inline-flex; align-items: center; gap: 4px; }
+.al-custom input[type="number"] { width: 64px; }
+.al-custom.active input { border-color: var(--accent); }
+.al-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+.al-tile { border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); padding: 10px 12px; min-width: 0; }
+.al-tile.hl { border-color: var(--accent); }
+.al-tl { font-size: 12px; color: var(--muted); }
+.al-tv { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; margin-top: 2px; }
+.al-ts { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.al-warn { color: var(--warn, #f5c26b); font-size: 13px; margin: 0 0 8px; }
+.al-scroll { overflow-x: auto; }
+.al-table { width: 100%; min-width: 560px; }
+.al-table th, .al-table td { white-space: nowrap; }
+.al-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.al-table th, .al-table td { padding-left: 10px; }
+.al-table th:first-child, .al-table td:first-child { padding-left: 0; }
+.al-table tr.al-fixed td { border-top-color: transparent; padding-top: 0; }
+.al-table td.al-sim { text-align: left; }
+.al-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: baseline; border: 1px solid var(--line); }
+.al-sim { color: var(--muted); }
+.al-gap-h { margin: 12px 0 6px !important; }
+.al-switch { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; max-width: 92ch; }
+.al-switch.off { opacity: 0.6; cursor: default; }
+.al-switch input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--accent); flex: none; }
+.al-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
