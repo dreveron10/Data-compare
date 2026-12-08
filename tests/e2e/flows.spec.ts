@@ -243,6 +243,10 @@ test("video stabilizer: turns the picture against the roll once liftoff is marke
   await expect.poll(tf).toMatch(/^rotate\(90deg\)/);
   await page.selectOption("#vs-zoom", "2");
   await expect.poll(tf).toMatch(/scale\(2\)$/);
+  const clip = () => page.locator("#video").evaluate((v: HTMLElement) => v.style.clipPath);
+  await expect.poll(clip).toMatch(/^circle\(/); // round cut is on by default
+  await page.click("#vs-round");
+  await expect.poll(clip).toBe("");
   await page.click("#vs-toggle");
   await expect.poll(tf).toBe("");
 });

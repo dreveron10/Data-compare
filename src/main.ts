@@ -63,7 +63,7 @@ import { fetchPadTemp, kFromTemp } from "./tempCorr";
 import { STD_LAPSE, isaFtFromPa, type Atmosphere, type LapseFit } from "./baroAlt";
 import { labCompute, labCsv, labLapseFit, lrWithFixedColumn, resampleTo, type LabInput } from "./altLab";
 import { AltLabView, type LabState } from "./altLabView";
-import { STAB_ZOOMS, stabAngle, stabOptionsFrom, type StabOptions } from "./videoStab";
+import { STAB_ZOOMS, headingRoll, rollAt, sameSense, stabAngle, stabOptionsFrom, type StabOptions } from "./videoStab";
 import { HUD_ITEMS, containRect, drawHud, hudFlash, hudOptionsFrom, type HudFrame, type HudItem, type HudOptions } from "./videoHud";
 
 
@@ -2034,14 +2034,47 @@ onUnitsChange(() => drawVideoHud());
 let stab: StabOptions = stabOptionsFrom((() => { try { return JSON.parse(localStorage.getItem("dc.videostab") ?? "null"); } catch { return null; } })());
 function saveStab() { try { localStorage.setItem("dc.videostab", JSON.stringify(stab)); } catch { /* private mode */ } }
 const stabActive = () => stab.on && !!video.src && videoLift !== null && !!A && !!flight?.lr;
+/**
+ * The roll the camera sees, for the whole flight: the altimeter's roll angle on the way up, then,
+ * when there is a high-rate log, the roll worked out from the full attitude (the altimeter's own
+ * roll angle is unreliable once the rocket hangs nose down). Without a high-rate log, the
+ * altimeter's roll angle throughout.
+ */
+let camRollFor: Analysis | null = null;
+let camRoll: { t: ArrayLike<number>; deg: ArrayLike<number> } | null = null;
+function cameraRoll(): { t: ArrayLike<number>; deg: ArrayLike<number> } {
+  if (camRollFor === A && camRoll) return camRoll;
+  const lr = flight!.lr!, hr = flight!.hr, q = A!.frame?.worldQuat;
+  camRollFor = A ?? null;
+  camRoll = { t: lr.t, deg: lr.rollAngle };
+  if (hr && q) {
+    const h = headingRoll(hr.t, q);
+    const lift = liftT(), apo = A!.events.find((e) => e.key === "apogee")?.t ?? lift + 5;
+    const sense = sameSense(lr.t, lr.rollAngle, h.t, h.deg, lift + 0.5, Math.max(lift + 1.5, apo - 3));
+    // up to apogee the altimeter's own roll angle (measured directly, and good while the rocket points up);
+    // from apogee on, the attitude-based roll carries on from where that left off
+    const tt: number[] = [], dd: number[] = [];
+    for (let i = 0; i < lr.n && lr.t[i] <= apo; i++) { tt.push(lr.t[i]); dd.push(lr.rollAngle[i]); }
+    if (tt.length) {
+      const at = dd[dd.length - 1], h0 = rollAt(h.t, h.deg, tt[tt.length - 1]);
+      for (let i = 0; i < h.t.length; i++) if (h.t[i] > apo) { tt.push(h.t[i]); dd.push(at + sense * (h.deg[i] - h0)); }
+      camRoll = { t: tt, deg: dd };
+    }
+  }
+  return camRoll;
+}
 /** degrees to turn the picture for a moment of the video */
 function stabDegAt(videoTime: number): number {
-  const lr = flight!.lr!;
-  return stabAngle(lr.t, lr.rollAngle, liftT(), liftT() + (videoTime - videoLift!), stab);
+  const r = cameraRoll();
+  return stabAngle(r.t, r.deg, liftT(), liftT() + (videoTime - videoLift!), stab);
 }
 function applyStab(videoTime = video.currentTime) {
-  if (!stabActive()) { video.style.transform = ""; return; }
+  if (!stabActive()) { video.style.transform = ""; video.style.clipPath = ""; return; }
   video.style.transform = `rotate(${stabDegAt(videoTime).toFixed(2)}deg) scale(${stab.zoom})`;
+  // round cut: a circle as tall as the picture on screen (the zoom enlarges what is inside it, not the circle)
+  const pic = containRect(video.offsetWidth, video.offsetHeight, video.videoWidth, video.videoHeight);
+  const clip = stab.round && pic.w > 2 ? `circle(${(Math.min(pic.w, pic.h) / 2 / stab.zoom).toFixed(1)}px at 50% 50%)` : "";
+  if (video.style.clipPath !== clip) video.style.clipPath = clip;
 }
 // follow the frames actually shown: at a fast roll, a tenth of a second is many degrees
 type FrameCb = (now: number, meta: { mediaTime: number }) => void;
@@ -2056,6 +2089,8 @@ function renderStabControls() {
   $("vs-toggle").setAttribute("aria-pressed", String(stab.on));
   $("vs-opts").hidden = !has || !stab.on;
   if (has && stab.on) {
+    $("vs-round").classList.toggle("active", stab.round);
+    $("vs-round").setAttribute("aria-pressed", String(stab.round));
     $("vs-flip").classList.toggle("active", stab.flip);
     $("vs-flip").setAttribute("aria-pressed", String(stab.flip));
     $<HTMLSelectElement>("vs-zoom").value = String(stab.zoom);
@@ -2064,15 +2099,16 @@ function renderStabControls() {
     $("vs-save").textContent = hudSaving ? "Stop and save" : "Save stabilized video";
     if (!hudSaving) $("vs-note").textContent = videoLift === null
       ? "Mark the liftoff frame first: the stabilizer needs it to line the roll data up with the video."
-      : "The picture is turned against the Blue Raven's roll angle, starting at liftoff. If the spin gets faster instead of stopping, press Other direction. Under the parachutes the roll angle drifts, so it holds best on the way up.";
+      : "The picture is turned against the Blue Raven's roll angle, starting at liftoff. If the spin gets faster instead of stopping, press Other direction. It turns the picture only: when the rocket swings under a parachute the view still sways.";
   }
   applyStab();
 }
 $("vs-toggle").addEventListener("click", () => { stab.on = !stab.on; saveStab(); renderStabControls(); });
+$("vs-round").addEventListener("click", () => { stab.round = !stab.round; saveStab(); renderStabControls(); });
 $("vs-flip").addEventListener("click", () => { stab.flip = !stab.flip; saveStab(); renderStabControls(); });
 $("vs-zoom").addEventListener("change", (e) => { stab.zoom = parseFloat((e.target as HTMLSelectElement).value) || 1; saveStab(); applyStab(); });
 $("vs-turn").addEventListener("input", (e) => { stab.turn = parseFloat((e.target as HTMLInputElement).value) || 0; $("vs-turn-v").textContent = `${stab.turn.toFixed(0)}°`; saveStab(); applyStab(); });
-$<HTMLSelectElement>("vs-zoom").innerHTML = STAB_ZOOMS.map((z) => `<option value="${z}">${z === 1 ? "None" : z === 2 ? "2× (no empty corners)" : `${z}×`}</option>`).join("");
+$<HTMLSelectElement>("vs-zoom").innerHTML = STAB_ZOOMS.map((z) => `<option value="${z}">${z === 1 ? "None" : z === 2 ? "2×" : `${z}×`}</option>`).join("");
 
 /** play the video once from the start and record it with the overlay drawn in */
 async function saveVideoWithHud() {
@@ -2113,6 +2149,7 @@ async function saveVideoWithHud() {
       ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cv2.width, cv2.height);
       ctx.save();
       ctx.translate(cv2.width / 2, cv2.height / 2);
+      if (stab.round) { ctx.beginPath(); ctx.arc(0, 0, Math.min(cv2.width, cv2.height) / 2, 0, Math.PI * 2); ctx.clip(); }
       ctx.rotate((stabDegAt(video.currentTime) * Math.PI) / 180);
       ctx.scale(stab.zoom, stab.zoom);
       ctx.drawImage(video, -cv2.width / 2, -cv2.height / 2, cv2.width, cv2.height);
