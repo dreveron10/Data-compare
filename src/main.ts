@@ -1945,8 +1945,12 @@ function hudFrame(time: number): HudFrame | null {
       values.roll = { value: A.rollRate[k].toFixed(0), unit: "°/s" };
     }
   }
+  // the dial turns with the logged roll angle; the sweep needs a real rate
+  const fzn = A.hrFrozen, rateOk = !!(hr && A.rollRate) && !(fzn && tc >= fzn.t0 && tc <= fzn.t1);
+  const roll = Number.isFinite(lr.rollAngle[i]) ? { deg: lr.rollAngle[i], rate: rateOk ? A.rollRate![indexAt(hr!.t, tc)] : null } : null;
   const rel = time - lift;
   return {
+    roll,
     time: `T${rel < 0 ? "−" : "+"}${Math.abs(rel).toFixed(1)} s`,
     phase: phaseAt(tc),
     values,

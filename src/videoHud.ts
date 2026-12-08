@@ -40,6 +40,8 @@ export interface HudFrame {
   /** value text and unit for each number; value "no data" when the log has nothing real there */
   values: Partial<Record<HudItem, { value: string; unit: string }>>;
   /** altitude over the flight, any consistent units, and where "now" is (0..1 along t, or null before/after) */
+  /** roll angle now (degrees) and roll rate (degrees/s) for the roll dial; null where there is no real data */
+  roll?: { deg: number; rate: number | null } | null;
   trace: { t: ArrayLike<number>; alt: ArrayLike<number>; t0: number; t1: number; now: number } | null;
   flash: string | null;
 }
@@ -92,12 +94,44 @@ function drawTrace(ctx: CanvasRenderingContext2D, tr: NonNullable<HudFrame["trac
   }
 }
 
+/**
+ * The rocket seen from behind: body tube, four fins (one marked), turning with the roll angle.
+ * The orange sweep behind the marked fin is the last quarter second of roll, so a fast roll shows a long tail.
+ */
+export function drawRollDial(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, deg: number, rate: number | null, u: number) {
+  const a0 = ((deg - 90) * Math.PI) / 180; // 0° points up
+  ctx.save();
+  ctx.lineCap = "round";
+  // fixed ring with a tick at the top
+  ctx.strokeStyle = "rgba(242,245,250,0.35)"; ctx.lineWidth = 1.5 * u;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy - r - 5 * u); ctx.stroke();
+  // sweep: where the marked fin was a quarter second ago
+  if (rate !== null && Number.isFinite(rate) && Math.abs(rate) > 4) {
+    const sweep = (Math.max(-300, Math.min(300, rate * 0.25)) * Math.PI) / 180;
+    ctx.strokeStyle = "rgba(255,122,26,0.55)"; ctx.lineWidth = 4 * u;
+    ctx.beginPath(); ctx.arc(cx, cy, r, a0 - sweep, a0, sweep < 0); ctx.stroke();
+  }
+  // body tube and fins
+  const rb = r * 0.38;
+  for (let k = 0; k < 4; k++) {
+    const a = a0 + (k * Math.PI) / 2;
+    ctx.strokeStyle = k === 0 ? SIGNAL : INK; ctx.lineWidth = (k === 0 ? 4 : 2.5) * u;
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * rb, cy + Math.sin(a) * rb); ctx.lineTo(cx + Math.cos(a) * r * 0.92, cy + Math.sin(a) * r * 0.92); ctx.stroke();
+  }
+  ctx.strokeStyle = INK; ctx.lineWidth = 2.5 * u;
+  ctx.beginPath(); ctx.arc(cx, cy, rb, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+
 /** draw the overlay onto a W x H picture (the video frame is already there, or the canvas is clear) */
 export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: HudFrame, o: HudOptions) {
   // one unit is a pixel on a 1280-wide picture, scaled by the chosen size; small pictures keep it readable
   const u = Math.max(W / 1280, 0.42) * SIZE[o.size];
   const pad = 14 * u, m = Math.max(8, W * 0.018);
-  const rows = HUD_ITEMS.filter((it) => o.items[it.key] && f.values[it.key]).map((it) => ({ label: it.label, ...f.values[it.key]! }));
+  const rows = HUD_ITEMS.filter((it) => o.items[it.key] && f.values[it.key]).map((it) => ({ key: it.key, label: it.label, ...f.values[it.key]! }));
+  const dial = f.roll && Number.isFinite(f.roll.deg) ? f.roll : null;
+  const dialR = 21 * u, dialW = dialR * 2 + 12 * u;
   ctx.save();
   ctx.textBaseline = "alphabetic";
   const valueFont = `600 ${30 * u}px ${FONT}`, labelFont = `500 ${15 * u}px ${FONT}`, unitFont = `500 ${17 * u}px ${FONT}`, headFont = `600 ${20 * u}px ${FONT}`;
@@ -112,6 +146,7 @@ export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: 
         ctx.font = valueFont; const vw = ctx.measureText(r.value).width;
         ctx.font = unitFont; w = Math.max(w, vw + 6 * u + ctx.measureText(r.unit).width);
         ctx.font = labelFont; w = Math.max(w, ctx.measureText(r.label).width);
+        if (r.key === "roll" && dial) w = Math.max(w, vw + 6 * u + ctx.measureText(r.unit).width + dialW);
       }
       if (head) { ctx.font = headFont; w = Math.max(w, ctx.measureText(head).width); }
       const bw = w + pad * 2, bh = headH + rows.length * rowH + pad * 1.4;
@@ -123,6 +158,7 @@ export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: 
         ctx.font = valueFont; ctx.fillStyle = INK; ctx.fillText(r.value, m + pad, y + 45 * u);
         const vw = ctx.measureText(r.value).width;
         ctx.font = unitFont; ctx.fillStyle = DIM; ctx.fillText(r.unit, m + pad + vw + 6 * u, y + 45 * u);
+        if (r.key === "roll" && dial) drawRollDial(ctx, m + bw - pad - dialR, y + 28 * u, dialR, dial.deg, dial.rate, u);
         y += rowH;
       }
     }
@@ -144,8 +180,10 @@ export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: 
     }
     const traceW = o.trace && f.trace ? Math.min(W * 0.22, 260 * u) : 0;
     const room = W - m - traceW - (traceW ? 20 * u : 0) - x;
-    const colW = rows.length ? Math.min(190 * u, room / rows.length) : 0;
+    const hasDial = !!dial && rows.some((r) => r.key === "roll");
+    const colW = rows.length ? Math.min(190 * u, (room - (hasDial ? dialW : 0)) / rows.length) : 0;
     for (const r of rows) {
+      if (r.key === "roll" && dial) { drawRollDial(ctx, x + dialR, y0 + bh / 2 + 2 * u, dialR, dial.deg, dial.rate, u); x += dialW; }
       ctx.font = labelFont; ctx.fillStyle = DIM; ctx.fillText(r.label, x, y0 + 24 * u, colW - 8 * u);
       ctx.font = valueFont; ctx.fillStyle = INK; ctx.fillText(r.value, x, y0 + 60 * u);
       const vw = ctx.measureText(r.value).width;
