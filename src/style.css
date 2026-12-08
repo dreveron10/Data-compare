@@ -850,3 +850,7 @@ button.chipline:hover { border-color: var(--line); color: var(--ink, inherit); }
 .vh-row label { color: var(--muted); }
 .vh-row .chip { background: var(--panel-2); }
 #vh-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--text); }
+#vs-opts { margin-top: 8px; display: grid; gap: 8px; }
+#vs-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--text); }
+#vs-turn { flex: 1 1 120px; accent-color: var(--accent); }
+.video-wrap video { transform-origin: 50% 50%; }

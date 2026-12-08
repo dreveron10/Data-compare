@@ -128,6 +128,7 @@
             <button class="btn small-btn" id="video-nudge-p" hidden title="Video 0.1 s later">+0.1 s</button>
             <button class="btn small-btn" id="video-pip" hidden>Show over 3D</button>
             <button class="btn small-btn" id="vh-toggle" hidden aria-pressed="false" title="Draw altitude, speed, acceleration, roll and more over the video">Data overlay</button>
+            <button class="btn small-btn" id="vs-toggle" hidden aria-pressed="false" title="For a camera that looks along the rocket: turns the picture against the roll so the ground holds still">Stabilize</button>
             <button class="btn small-btn" id="video-close" hidden>Close</button>
           </div>
           <div id="vh-opts" hidden>
@@ -143,6 +144,20 @@
               <button class="btn small-btn" id="vh-save" type="button" title="Plays the video once and records it with the data drawn in. Takes as long as the video.">Save video with overlay</button>
             </div>
             <div class="muted small" id="vh-note"></div>
+          </div>
+          <div id="vs-opts" hidden>
+            <div class="vh-row">
+              <button class="chip" id="vs-flip" type="button" aria-pressed="false" title="The camera may see the roll the other way round, depending on how it is mounted">Other direction</button>
+              <label for="vs-zoom">Zoom</label>
+              <select id="vs-zoom"></select>
+            </div>
+            <div class="vh-row">
+              <label for="vs-turn">Turn the view</label>
+              <input type="range" id="vs-turn" min="0" max="359" step="1" value="0" />
+              <span id="vs-turn-v" class="muted">0°</span>
+              <button class="btn small-btn" id="vs-save" type="button" title="Plays the video once and records it stabilized, with the data overlay if that is on. Takes as long as the video.">Save stabilized video</button>
+            </div>
+            <div class="muted small" id="vs-note"></div>
           </div>
         </div>
         <div class="panel" id="sl-panel" hidden>

@@ -229,3 +229,20 @@ test("video data overlay: draws over the synced video and saves a copy with it",
   expect((await dl).suggestedFilename()).toMatch(/-video-overlay\.webm$/);
   await expect(page.locator("#vh-note")).toContainText("Saved");
 });
+
+test("video stabilizer: turns the picture against the roll once liftoff is marked", async ({ page }) => {
+  await openSample(page);
+  await page.setInputFiles("#video-input", join(process.cwd(), "tests/fixtures/clip.webm"));
+  await page.click("#vs-toggle");
+  await expect(page.locator("#vs-note")).toContainText("Mark the liftoff frame first");
+  expect(await page.locator("#video").evaluate((v: HTMLElement) => v.style.transform)).toBe("");
+  await page.click("#video-mark");
+  const tf = () => page.locator("#video").evaluate((v: HTMLElement) => v.style.transform);
+  await expect.poll(tf).toMatch(/^rotate\(0deg\) scale\(1\.25\)$/); // at liftoff: as recorded
+  await page.locator("#vs-turn").fill("90");
+  await expect.poll(tf).toMatch(/^rotate\(90deg\)/);
+  await page.selectOption("#vs-zoom", "2");
+  await expect.poll(tf).toMatch(/scale\(2\)$/);
+  await page.click("#vs-toggle");
+  await expect.poll(tf).toBe("");
+});

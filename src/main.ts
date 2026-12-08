@@ -63,6 +63,7 @@ import { fetchPadTemp, kFromTemp } from "./tempCorr";
 import { STD_LAPSE, isaFtFromPa, type Atmosphere, type LapseFit } from "./baroAlt";
 import { labCompute, labCsv, labLapseFit, lrWithFixedColumn, resampleTo, type LabInput } from "./altLab";
 import { AltLabView, type LabState } from "./altLabView";
+import { STAB_ZOOMS, stabAngle, stabOptionsFrom, type StabOptions } from "./videoStab";
 import { HUD_ITEMS, containRect, drawHud, hudFlash, hudOptionsFrom, type HudFrame, type HudItem, type HudOptions } from "./videoHud";
 
 
@@ -1840,7 +1841,8 @@ function syncVideo(force = false) {
 function renderVideoState() {
   const has = !!video.src;
   $("video-wrap").hidden = !has;
-  for (const id of ["video-mark", "video-pip", "video-close", "vh-toggle"]) $(id).hidden = !has;
+  for (const id of ["video-mark", "video-pip", "video-close", "vh-toggle", "vs-toggle"]) $(id).hidden = !has;
+  renderStabControls();
   renderHudControls();
   for (const id of ["video-nudge-m", "video-nudge-p"]) $(id).hidden = !has || videoLift === null;
   video.controls = videoLift === null; // before syncing, use the video's own controls to find liftoff
@@ -1971,7 +1973,9 @@ function drawVideoHud() {
   const show2 = hud.on && !!video.src && videoLift !== null && !!A;
   hudCanvas.hidden = !show2;
   if (!show2) return;
-  const wrap = $("video-wrap").getBoundingClientRect(), vb = video.getBoundingClientRect();
+  // the layout box, not the on-screen one: the stabilizer turns the video with a transform
+  const vb = { left: video.offsetLeft, top: video.offsetTop, width: video.offsetWidth, height: video.offsetHeight };
+  const wrap = { left: 0, top: 0 };
   const r = containRect(vb.width, vb.height, video.videoWidth, video.videoHeight);
   if (r.w < 2 || r.h < 2) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -2026,11 +2030,55 @@ video.addEventListener("loadedmetadata", () => drawVideoHud());
 video.addEventListener("timeupdate", () => { if (!playing) drawVideoHud(); });
 onUnitsChange(() => drawVideoHud());
 
+// ---------- roll stabilizer: turn the picture against the logged roll ----------
+let stab: StabOptions = stabOptionsFrom((() => { try { return JSON.parse(localStorage.getItem("dc.videostab") ?? "null"); } catch { return null; } })());
+function saveStab() { try { localStorage.setItem("dc.videostab", JSON.stringify(stab)); } catch { /* private mode */ } }
+const stabActive = () => stab.on && !!video.src && videoLift !== null && !!A && !!flight?.lr;
+/** degrees to turn the picture for a moment of the video */
+function stabDegAt(videoTime: number): number {
+  const lr = flight!.lr!;
+  return stabAngle(lr.t, lr.rollAngle, liftT(), liftT() + (videoTime - videoLift!), stab);
+}
+function applyStab(videoTime = video.currentTime) {
+  if (!stabActive()) { video.style.transform = ""; return; }
+  video.style.transform = `rotate(${stabDegAt(videoTime).toFixed(2)}deg) scale(${stab.zoom})`;
+}
+// follow the frames actually shown: at a fast roll, a tenth of a second is many degrees
+type FrameCb = (now: number, meta: { mediaTime: number }) => void;
+const onVideoFrame = (video as HTMLVideoElement & { requestVideoFrameCallback?: (cb: FrameCb) => number }).requestVideoFrameCallback?.bind(video);
+if (onVideoFrame) {
+  const loop: FrameCb = (_now, meta) => { applyStab(meta.mediaTime); onVideoFrame(loop); };
+  onVideoFrame(loop);
+} else video.addEventListener("timeupdate", () => applyStab());
+video.addEventListener("seeked", () => applyStab());
+function renderStabControls() {
+  const has = !!video.src;
+  $("vs-toggle").setAttribute("aria-pressed", String(stab.on));
+  $("vs-opts").hidden = !has || !stab.on;
+  if (has && stab.on) {
+    $("vs-flip").classList.toggle("active", stab.flip);
+    $("vs-flip").setAttribute("aria-pressed", String(stab.flip));
+    $<HTMLSelectElement>("vs-zoom").value = String(stab.zoom);
+    $<HTMLInputElement>("vs-turn").value = String(stab.turn);
+    $("vs-turn-v").textContent = `${stab.turn.toFixed(0)}°`;
+    $("vs-save").textContent = hudSaving ? "Stop and save" : "Save stabilized video";
+    if (!hudSaving) $("vs-note").textContent = videoLift === null
+      ? "Mark the liftoff frame first: the stabilizer needs it to line the roll data up with the video."
+      : "The picture is turned against the Blue Raven's roll angle, starting at liftoff. If the spin gets faster instead of stopping, press Other direction. Under the parachutes the roll angle drifts, so it holds best on the way up.";
+  }
+  applyStab();
+}
+$("vs-toggle").addEventListener("click", () => { stab.on = !stab.on; saveStab(); renderStabControls(); });
+$("vs-flip").addEventListener("click", () => { stab.flip = !stab.flip; saveStab(); renderStabControls(); });
+$("vs-zoom").addEventListener("change", (e) => { stab.zoom = parseFloat((e.target as HTMLSelectElement).value) || 1; saveStab(); applyStab(); });
+$("vs-turn").addEventListener("input", (e) => { stab.turn = parseFloat((e.target as HTMLInputElement).value) || 0; $("vs-turn-v").textContent = `${stab.turn.toFixed(0)}°`; saveStab(); applyStab(); });
+$<HTMLSelectElement>("vs-zoom").innerHTML = STAB_ZOOMS.map((z) => `<option value="${z}">${z === 1 ? "None" : z === 2 ? "2× (no empty corners)" : `${z}×`}</option>`).join("");
+
 /** play the video once from the start and record it with the overlay drawn in */
 async function saveVideoWithHud() {
   if (hudSaving) { hudSaving.stop = true; return; }
   if (!A || !flight || !video.src || videoLift === null) return;
-  const note = $("vh-note");
+  const note = hud.on ? $("vh-note") : $("vs-note");
   if (typeof MediaRecorder === "undefined" || !video.videoWidth) { note.textContent = "This browser can't record video here. Chrome, Edge and Firefox can."; return; }
   pause();
   // the picture at its own size, up to 1920 wide, even dimensions
@@ -2057,12 +2105,21 @@ async function saveVideoWithHud() {
   const done = new Promise<Blob>((res) => { rec.onstop = () => res(new Blob(chunks, { type: "video/webm" })); });
   const state = { stop: false };
   hudSaving = state;
-  renderHudControls();
-  const lift0 = videoLift, opts: HudOptions = { ...hud, on: true };
+  renderHudControls(); renderStabControls();
+  const lift0 = videoLift, opts: HudOptions = { ...hud };
   const paint = () => {
-    ctx.drawImage(video, 0, 0, cv2.width, cv2.height);
+    if (stabActive()) {
+      // the stabilized picture: turned about its centre, the corners left black
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cv2.width, cv2.height);
+      ctx.save();
+      ctx.translate(cv2.width / 2, cv2.height / 2);
+      ctx.rotate((stabDegAt(video.currentTime) * Math.PI) / 180);
+      ctx.scale(stab.zoom, stab.zoom);
+      ctx.drawImage(video, -cv2.width / 2, -cv2.height / 2, cv2.width, cv2.height);
+      ctx.restore();
+    } else ctx.drawImage(video, 0, 0, cv2.width, cv2.height);
     const ft = liftT() + (video.currentTime - lift0);
-    const f = hudFrame(ft);
+    const f = opts.on ? hudFrame(ft) : null;
     if (f) drawHud(ctx, cv2.width, cv2.height, f, opts);
     return ft;
   };
@@ -2090,12 +2147,13 @@ async function saveVideoWithHud() {
   }
   const blob = await done;
   hudSaving = null;
-  renderHudControls();
+  renderHudControls(); renderStabControls();
   note.textContent = `Saved ${(blob.size / 1048576).toFixed(1)} MB as WebM${audio ? " with sound" : ""}. It plays in Chrome and VLC.`;
-  downloadBlob(`${fileSlug(flightTitle())}-video-overlay.webm`, blob);
+  downloadBlob(`${fileSlug(flightTitle())}-video-${stabActive() ? (hud.on ? "stabilized-overlay" : "stabilized") : "overlay"}.webm`, blob);
   syncVideo(true);
 }
 $("vh-save").addEventListener("click", () => void saveVideoWithHud());
+$("vs-save").addEventListener("click", () => void saveVideoWithHud());
 
 function seek(time: number) {
   if (!A) return;
