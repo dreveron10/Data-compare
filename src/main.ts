@@ -1916,9 +1916,16 @@ video.addEventListener("seeked", () => {
 
 // ---------- data overlay on the video ----------
 const hudCanvas = $<HTMLCanvasElement>("video-hud");
-let hud: HudOptions = hudOptionsFrom((() => { try { return JSON.parse(localStorage.getItem("dc.videohud") ?? "null"); } catch { return null; } })());
+let hud: HudOptions = hudOptionsFrom((() => {
+  try {
+    const s = JSON.parse(localStorage.getItem("dc.videohud") ?? "null");
+    // the Minimal style arrived later: switch to it once, the older layouts stay in the menu
+    if (s && !s.v2) { s.layout = "minimal"; }
+    return s;
+  } catch { return null; }
+})());
 let hudSaving: { stop: boolean } | null = null;
-function saveHud() { try { localStorage.setItem("dc.videohud", JSON.stringify(hud)); } catch { /* private mode */ } }
+function saveHud() { try { localStorage.setItem("dc.videohud", JSON.stringify({ ...hud, v2: true })); } catch { /* private mode */ } }
 
 /** what the overlay shows at a flight time (which may fall before or after the logs) */
 function hudFrame(time: number): HudFrame | null {
@@ -1955,6 +1962,7 @@ function hudFrame(time: number): HudFrame | null {
     phase: phaseAt(tc),
     values,
     trace: { t: lr.t, alt: A.altSmooth, t0: lift, t1: land, now: time },
+    marks: A.events.filter((e) => ["burnout", "apogee", "fire_Main"].includes(e.key)).map((e) => e.t),
     flash: hudFlash(A.events.filter((e) => e.key !== "apogee_det"), time),
   };
 }
@@ -1987,7 +1995,7 @@ function renderHudControls() {
     const chip = (key: string, label: string, on: boolean) => `<button class="chip${on ? " active" : ""}" type="button" data-vh="${key}" aria-pressed="${on}">${label}</button>`;
     $("vh-items").innerHTML = [
       ...HUD_ITEMS.map((it) => chip(it.key, it.label, hud.items[it.key])),
-      chip("clock", "Time and phase", hud.clock), chip("trace", "Altitude trace", hud.trace), chip("flash", "Event labels", hud.flash),
+      chip("clock", "Time and phase", hud.clock), chip("trace", hud.layout === "minimal" ? "Timeline" : "Altitude trace", hud.trace), chip("flash", "Event labels", hud.flash),
     ].join("");
     $<HTMLSelectElement>("vh-layout").value = hud.layout;
     $<HTMLSelectElement>("vh-size").value = hud.size;
@@ -2006,7 +2014,7 @@ $("vh-items").addEventListener("click", (e) => {
   if (k === "clock" || k === "trace" || k === "flash") hud[k] = !hud[k]; else hud.items[k as HudItem] = !hud.items[k as HudItem];
   saveHud(); renderHudControls();
 });
-$("vh-layout").addEventListener("change", (e) => { hud.layout = (e.target as HTMLSelectElement).value as HudOptions["layout"]; saveHud(); drawVideoHud(); });
+$("vh-layout").addEventListener("change", (e) => { hud.layout = (e.target as HTMLSelectElement).value as HudOptions["layout"]; saveHud(); renderHudControls(); });
 $("vh-size").addEventListener("change", (e) => { hud.size = (e.target as HTMLSelectElement).value as HudOptions["size"]; saveHud(); drawVideoHud(); });
 $("vh-full").addEventListener("click", () => {
   const wrap = $("video-wrap");

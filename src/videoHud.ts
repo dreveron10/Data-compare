@@ -16,11 +16,11 @@ export interface HudOptions {
   clock: boolean;
   trace: boolean;
   flash: boolean;
-  layout: "corner" | "bar";
+  layout: "minimal" | "corner" | "bar";
   size: "s" | "m" | "l";
 }
 export const HUD_DEFAULTS: HudOptions = {
-  on: false, items: { alt: true, vel: true, acc: true, roll: true, tilt: false }, clock: true, trace: true, flash: true, layout: "corner", size: "m",
+  on: false, items: { alt: true, vel: true, acc: true, roll: true, tilt: false }, clock: true, trace: true, flash: true, layout: "minimal", size: "m",
 };
 export function hudOptionsFrom(saved: unknown): HudOptions {
   const s = (saved && typeof saved === "object" ? saved : {}) as Partial<HudOptions>;
@@ -28,7 +28,7 @@ export function hudOptionsFrom(saved: unknown): HudOptions {
   if (typeof s.on === "boolean") o.on = s.on;
   for (const { key } of HUD_ITEMS) if (typeof s.items?.[key] === "boolean") o.items[key] = s.items[key];
   for (const k of ["clock", "trace", "flash"] as const) if (typeof s[k] === "boolean") o[k] = s[k]!;
-  if (s.layout === "corner" || s.layout === "bar") o.layout = s.layout;
+  if (s.layout === "minimal" || s.layout === "corner" || s.layout === "bar") o.layout = s.layout;
   if (s.size === "s" || s.size === "m" || s.size === "l") o.size = s.size;
   return o;
 }
@@ -43,6 +43,8 @@ export interface HudFrame {
   /** roll angle now (degrees) and roll rate (degrees/s) for the roll dial; null where there is no real data */
   roll?: { deg: number; rate: number | null } | null;
   trace: { t: ArrayLike<number>; alt: ArrayLike<number>; t0: number; t1: number; now: number } | null;
+  /** event times for the ticks on the minimal timeline */
+  marks?: number[];
   flash: string | null;
 }
 
@@ -137,6 +139,11 @@ export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: 
   const valueFont = `600 ${30 * u}px ${FONT}`, labelFont = `500 ${15 * u}px ${FONT}`, unitFont = `500 ${17 * u}px ${FONT}`, headFont = `600 ${20 * u}px ${FONT}`;
   const head = o.clock ? `${f.phase}   ${f.time}` : "";
 
+  if (o.layout === "minimal") {
+    drawMinimal(ctx, W, H, f, o, rows, dial, u);
+    ctx.restore();
+    return;
+  }
   if (o.layout === "corner") {
     const rowH = 52 * u, headH = head ? 34 * u : 0;
     if (rows.length || head) {
@@ -201,6 +208,72 @@ export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: 
     ctx.fillStyle = SIGNAL; ctx.fillText(f.flash, bx + 18 * u, by + 38 * u);
   }
   ctx.restore();
+}
+
+const SHORT: Record<HudItem, string> = { alt: "ALT", vel: "VEL", acc: "ACC", roll: "ROLL", tilt: "TILT" };
+
+/** no boxes: thin numbers along the bottom over a soft fade, a hairline timeline with event ticks */
+function drawMinimal(
+  ctx: CanvasRenderingContext2D, W: number, H: number, f: HudFrame, o: HudOptions,
+  rows: { key: HudItem; label: string; value: string; unit: string }[], dial: { deg: number; rate: number | null } | null, u0: number,
+) {
+  const m = Math.max(10, W * 0.036);
+  const timeline = o.trace && !!f.trace && f.trace.t1 > f.trace.t0;
+  const measure = (u: number) => {
+    const gap = 34 * u, r = 20 * u;
+    let w = 0;
+    for (const it of rows) {
+      ctx.font = `300 ${42 * u}px ${FONT}`; const vw = ctx.measureText(it.value).width;
+      ctx.font = `400 ${15 * u}px ${FONT}`; const uw = it.unit ? ctx.measureText(it.unit).width + 6 * u : 0;
+      w += vw + uw + gap + (it.key === "roll" && dial ? r * 2 + 12 * u : 0);
+    }
+    let cw = 0;
+    if (o.clock) { ctx.font = `300 ${42 * u}px ${FONT}`; cw = ctx.measureText(f.time).width; }
+    return { w, cw };
+  };
+  // shrink to fit a narrow picture
+  let u = u0;
+  const fit = measure(u), room = W - m * 2;
+  if (fit.w + fit.cw > room) u *= room / (fit.w + fit.cw);
+  const base = H - (timeline ? 40 : 26) * u, labelY = base - 44 * u;
+  const fade = ctx.createLinearGradient(0, base - 120 * u, 0, H);
+  fade.addColorStop(0, "rgba(0,0,0,0)"); fade.addColorStop(1, "rgba(0,0,0,0.6)");
+  ctx.fillStyle = fade; ctx.fillRect(0, base - 120 * u, W, H - (base - 120 * u));
+  ctx.shadowColor = "rgba(0,0,0,0.7)"; ctx.shadowBlur = 8 * u; ctx.shadowOffsetY = 1;
+  let x = m;
+  for (const it of rows) {
+    ctx.font = `500 ${12.5 * u}px ${FONT}`; ctx.fillStyle = DIM; ctx.fillText(SHORT[it.key], x, labelY);
+    ctx.font = `300 ${42 * u}px ${FONT}`; ctx.fillStyle = INK; ctx.fillText(it.value, x, base);
+    let w = ctx.measureText(it.value).width;
+    if (it.unit) { ctx.font = `400 ${15 * u}px ${FONT}`; ctx.fillStyle = DIM; ctx.fillText(it.unit, x + w + 6 * u, base); w += ctx.measureText(it.unit).width + 6 * u; }
+    x += w;
+    if (it.key === "roll" && dial) { const r = 20 * u; drawRollDial(ctx, x + 12 * u + r, base - 20 * u, r, dial.deg, dial.rate, u * 0.75); x += r * 2 + 12 * u; }
+    x += 34 * u;
+  }
+  if (o.clock) {
+    ctx.textAlign = "right";
+    ctx.font = `600 ${12.5 * u}px ${FONT}`; ctx.fillStyle = SIGNAL; ctx.fillText(f.phase.toUpperCase(), W - m, labelY);
+    ctx.font = `300 ${42 * u}px ${FONT}`; ctx.fillStyle = INK; ctx.fillText(f.time, W - m, base);
+    ctx.textAlign = "left";
+  }
+  if (o.flash && f.flash) {
+    ctx.textAlign = "center";
+    ctx.font = `600 ${15 * u}px ${FONT}`; ctx.fillStyle = SIGNAL;
+    const txt = f.flash.toUpperCase(), tw = ctx.measureText(txt).width;
+    ctx.fillText(txt, W / 2, m + 16 * u);
+    ctx.shadowColor = "transparent";
+    ctx.fillRect(W / 2 - tw / 2, m + 24 * u, tw, 2 * u);
+    ctx.textAlign = "left";
+  }
+  ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  if (timeline) {
+    const tr = f.trace!, y = H - 18 * u, w = W - m * 2;
+    const p = Math.max(0, Math.min(1, (tr.now - tr.t0) / (tr.t1 - tr.t0)));
+    ctx.fillStyle = "rgba(242,245,250,0.3)"; ctx.fillRect(m, y, w, 2 * u);
+    ctx.fillStyle = SIGNAL; ctx.fillRect(m, y - u, w * p, 4 * u);
+    ctx.fillStyle = INK;
+    for (const t of f.marks ?? []) { const q = (t - tr.t0) / (tr.t1 - tr.t0); if (q > 0.001 && q < 0.999) ctx.fillRect(m + w * q - u, y - 5 * u, 2 * u, 12 * u); }
+  }
 }
 
 /** where the picture sits inside a video element that letterboxes it (object-fit: contain) */
