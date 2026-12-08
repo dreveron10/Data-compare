@@ -201,3 +201,31 @@ test("altitude lab: fixes the baro with the pad temperature and applies it acros
   await page.uncheck("#al-apply");
   await expect(page.locator("#flight-bar")).not.toContainText("Temperature-fixed altitudes");
 });
+
+test("video data overlay: draws over the synced video and saves a copy with it", async ({ page }) => {
+  await openSample(page);
+  await page.setInputFiles("#video-input", join(process.cwd(), "tests/fixtures/clip.webm"));
+  await expect(page.locator("#video-wrap")).toBeVisible();
+  await page.click("#vh-toggle");
+  await expect(page.locator("#vh-note")).toContainText("Mark the liftoff frame first");
+  await expect(page.locator("#video-hud")).toBeHidden();
+  await page.click("#video-mark");
+  await expect(page.locator("#video-hud")).toBeVisible();
+  // something is drawn on it
+  const inked = () => page.locator("#video-hud").evaluate((c: HTMLCanvasElement) => {
+    const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i]) n++;
+    return n;
+  });
+  await expect.poll(inked).toBeGreaterThan(200);
+  const before = await inked();
+  await page.click('[data-vh="alt"]');
+  await expect(page.locator('[data-vh="alt"]')).toHaveAttribute("aria-pressed", "false");
+  expect(await inked()).not.toBe(before);
+  await page.selectOption("#vh-layout", "bar");
+  const dl = page.waitForEvent("download");
+  await page.click("#vh-save");
+  expect((await dl).suggestedFilename()).toMatch(/-video-overlay\.webm$/);
+  await expect(page.locator("#vh-note")).toContainText("Saved");
+});

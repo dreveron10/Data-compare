@@ -839,3 +839,14 @@ button.chipline:hover { border-color: var(--line); color: var(--ink, inherit); }
 .al-switch.off { opacity: 0.6; cursor: default; }
 .al-switch input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--accent); flex: none; }
 .al-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+/* data overlay on the onboard video */
+.video-wrap { position: relative; }
+#video-hud { position: absolute; pointer-events: none; }
+.video-wrap:fullscreen { display: flex; align-items: center; justify-content: center; border-radius: 0; }
+.video-wrap:fullscreen video { max-height: 100vh; height: 100vh; object-fit: contain; }
+#vh-opts { margin-top: 8px; display: grid; gap: 8px; }
+.vh-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12px; }
+.vh-row label { color: var(--muted); }
+.vh-row .chip { background: var(--panel-2); }
+#vh-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--text); }

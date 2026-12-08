@@ -39,6 +39,8 @@ export interface Analysis {
   axialAccel?: Float32Array; // g along the rocket axis
   accelMag?: Float32Array;
   rollRate?: Float32Array; // deg/s about the rocket axis
+  /** span where the high-rate log repeats the same samples: acceleration and roll rate there are not real */
+  hrFrozen?: { t0: number; t1: number };
   // 3D replay
   frame?: ReplayFrame;
   path: { t: Float64Array; x: Float32Array; y: Float32Array; z: Float32Array; apogeeIdx: number };
@@ -423,7 +425,7 @@ export function analyze(f: BlueRavenFlight, opts: AnalyzeOptions = {}): Analysis
     gps: gpsA,
     tStart: Math.max(lr.t[0], hr ? hr.t[0] : -Infinity),
     tEnd: Math.min(lr.t[lr.n - 1], hr ? hr.t[hr.n - 1] : Infinity),
-    events: ev, padAsl, metrics, altSmooth, altAsRead, baroFix: opts.baroFix, baroVel, totalVel, axialAccel, accelMag, rollRate, frame,
+    events: ev, padAsl, metrics, altSmooth, altAsRead, baroFix: opts.baroFix, baroVel, totalVel, axialAccel, accelMag, rollRate, frame, hrFrozen: frozen ?? undefined,
     path: { t: lr.t, x: px, y: py, z: pz, apogeeIdx: iApo },
     warnings,
   };

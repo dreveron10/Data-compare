@@ -119,6 +119,7 @@
           <div class="muted small" id="video-sub">Load a flight video (RunCam, phone) to play it in sync with the replay. It stays on your computer.</div>
           <div class="video-wrap" id="video-wrap" hidden>
             <video id="video" playsinline muted controls preload="auto"></video>
+            <canvas id="video-hud" aria-hidden="true" hidden></canvas>
           </div>
           <div class="cmp-actions">
             <label class="btn small-btn">Open video<input id="video-input" type="file" accept="video/*" hidden /></label>
@@ -126,7 +127,22 @@
             <button class="btn small-btn" id="video-nudge-m" hidden title="Video 0.1 s earlier">−0.1 s</button>
             <button class="btn small-btn" id="video-nudge-p" hidden title="Video 0.1 s later">+0.1 s</button>
             <button class="btn small-btn" id="video-pip" hidden>Show over 3D</button>
+            <button class="btn small-btn" id="vh-toggle" hidden aria-pressed="false" title="Draw altitude, speed, acceleration, roll and more over the video">Data overlay</button>
             <button class="btn small-btn" id="video-close" hidden>Close</button>
+          </div>
+          <div id="vh-opts" hidden>
+            <div class="vh-row" id="vh-items" role="group" aria-label="What the overlay shows"></div>
+            <div class="vh-row">
+              <label for="vh-layout">Layout</label>
+              <select id="vh-layout"><option value="corner">Corner panel</option><option value="bar">Bottom bar</option></select>
+              <label for="vh-size">Size</label>
+              <select id="vh-size"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select>
+            </div>
+            <div class="vh-row">
+              <button class="btn small-btn" id="vh-full" type="button">Full screen</button>
+              <button class="btn small-btn" id="vh-save" type="button" title="Plays the video once and records it with the data drawn in. Takes as long as the video.">Save video with overlay</button>
+            </div>
+            <div class="muted small" id="vh-note"></div>
           </div>
         </div>
         <div class="panel" id="sl-panel" hidden>

@@ -63,6 +63,7 @@ import { fetchPadTemp, kFromTemp } from "./tempCorr";
 import { STD_LAPSE, isaFtFromPa, type Atmosphere, type LapseFit } from "./baroAlt";
 import { labCompute, labCsv, labLapseFit, lrWithFixedColumn, resampleTo, type LabInput } from "./altLab";
 import { AltLabView, type LabState } from "./altLabView";
+import { HUD_ITEMS, containRect, drawHud, hudFlash, hudOptionsFrom, type HudFrame, type HudItem, type HudOptions } from "./videoHud";
 
 
 const app = $("app");
@@ -1824,7 +1825,7 @@ const liftT = () => A?.events.find((e) => e.key === "liftoff")?.t ?? 0;
 function videoTimeFor(flightT: number) { return videoLift === null ? null : videoLift + (flightT - liftT()); }
 function syncVideo(force = false) {
   const vt = videoTimeFor(t);
-  if (vt === null || !video.src) return;
+  if (vt === null || !video.src || hudSaving) return;
   const inRange = vt >= 0 && (!video.duration || vt <= video.duration);
   if (!inRange) { if (!video.paused) video.pause(); return; }
   if (force || Math.abs(video.currentTime - vt) > (playing ? 0.25 : 0.04)) {
@@ -1839,7 +1840,8 @@ function syncVideo(force = false) {
 function renderVideoState() {
   const has = !!video.src;
   $("video-wrap").hidden = !has;
-  for (const id of ["video-mark", "video-pip", "video-close"]) $(id).hidden = !has;
+  for (const id of ["video-mark", "video-pip", "video-close", "vh-toggle"]) $(id).hidden = !has;
+  renderHudControls();
   for (const id of ["video-nudge-m", "video-nudge-p"]) $(id).hidden = !has || videoLift === null;
   video.controls = videoLift === null; // before syncing, use the video's own controls to find liftoff
   $("video-sub").innerHTML = !has
@@ -1907,9 +1909,181 @@ $("video-close").addEventListener("click", () => {
 });
 // scrubbing the video itself (after sync) moves the flight
 video.addEventListener("seeked", () => {
+  if (hudSaving) return;
   if (videoSyncing) { videoSyncing = false; return; }
   if (videoLift !== null && !playing) seek(liftT() + (video.currentTime - videoLift));
 });
+
+// ---------- data overlay on the video ----------
+const hudCanvas = $<HTMLCanvasElement>("video-hud");
+let hud: HudOptions = hudOptionsFrom((() => { try { return JSON.parse(localStorage.getItem("dc.videohud") ?? "null"); } catch { return null; } })());
+let hudSaving: { stop: boolean } | null = null;
+function saveHud() { try { localStorage.setItem("dc.videohud", JSON.stringify(hud)); } catch { /* private mode */ } }
+
+/** what the overlay shows at a flight time (which may fall before or after the logs) */
+function hudFrame(time: number): HudFrame | null {
+  if (!A || !flight?.lr) return null;
+  const lr = flight.lr, hr = flight.hr;
+  const lift = liftT(), land = A.events.find((e) => e.key === "landing")?.t ?? A.tEnd;
+  const tc = Math.min(A.tEnd, Math.max(A.tStart, time));
+  const i = indexAt(lr.t, tc);
+  const descent = tc > A.path.t[A.path.apogeeIdx];
+  const num = (v: number, unit: string, d = 0) => { const [x, u2] = conv(v, unit); return { value: Number.isFinite(x) ? x.toFixed(d) : "-", unit: u2 }; };
+  const values: HudFrame["values"] = {
+    alt: num(A.altSmooth[i], "ft"),
+    vel: num(descent ? A.baroVel[i] : lr.velUp[i], "ft/s"),
+    tilt: descent ? undefined : { value: Number.isFinite(lr.tilt[i]) ? lr.tilt[i].toFixed(0) : "-", unit: "°" },
+  };
+  if (hr && A.axialAccel && A.rollRate) {
+    const fz = A.hrFrozen;
+    if (fz && tc >= fz.t0 && tc <= fz.t1) {
+      values.acc = { value: "no data", unit: "" };
+      values.roll = { value: "no data", unit: "" };
+    } else {
+      const k = indexAt(hr.t, tc);
+      values.acc = { value: A.axialAccel[k].toFixed(1), unit: "g" };
+      values.roll = { value: A.rollRate[k].toFixed(0), unit: "°/s" };
+    }
+  }
+  const rel = time - lift;
+  return {
+    time: `T${rel < 0 ? "−" : "+"}${Math.abs(rel).toFixed(1)} s`,
+    phase: phaseAt(tc),
+    values,
+    trace: { t: lr.t, alt: A.altSmooth, t0: lift, t1: land, now: time },
+    flash: hudFlash(A.events.filter((e) => e.key !== "apogee_det"), time),
+  };
+}
+/** the live overlay: a canvas laid exactly over the picture inside the video element */
+function drawVideoHud() {
+  const show2 = hud.on && !!video.src && videoLift !== null && !!A;
+  hudCanvas.hidden = !show2;
+  if (!show2) return;
+  const wrap = $("video-wrap").getBoundingClientRect(), vb = video.getBoundingClientRect();
+  const r = containRect(vb.width, vb.height, video.videoWidth, video.videoHeight);
+  if (r.w < 2 || r.h < 2) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.round(r.w * dpr), H = Math.round(r.h * dpr);
+  if (hudCanvas.width !== W || hudCanvas.height !== H) { hudCanvas.width = W; hudCanvas.height = H; }
+  hudCanvas.style.left = `${vb.left - wrap.left + r.x}px`;
+  hudCanvas.style.top = `${vb.top - wrap.top + r.y}px`;
+  hudCanvas.style.width = `${r.w}px`;
+  hudCanvas.style.height = `${r.h}px`;
+  const ctx = hudCanvas.getContext("2d")!;
+  ctx.clearRect(0, 0, W, H);
+  const f = hudFrame(videoLift === null ? t : liftT() + (video.currentTime - videoLift));
+  if (f) drawHud(ctx, W, H, f, hud);
+}
+function renderHudControls() {
+  const has = !!video.src;
+  const btn = $("vh-toggle");
+  btn.setAttribute("aria-pressed", String(hud.on));
+  $("vh-opts").hidden = !has || !hud.on;
+  if (has && hud.on) {
+    const chip = (key: string, label: string, on: boolean) => `<button class="chip${on ? " active" : ""}" type="button" data-vh="${key}" aria-pressed="${on}">${label}</button>`;
+    $("vh-items").innerHTML = [
+      ...HUD_ITEMS.map((it) => chip(it.key, it.label, hud.items[it.key])),
+      chip("clock", "Time and phase", hud.clock), chip("trace", "Altitude trace", hud.trace), chip("flash", "Event labels", hud.flash),
+    ].join("");
+    $<HTMLSelectElement>("vh-layout").value = hud.layout;
+    $<HTMLSelectElement>("vh-size").value = hud.size;
+    const save = $<HTMLButtonElement>("vh-save");
+    save.textContent = hudSaving ? "Stop and save" : "Save video with overlay";
+    if (!hudSaving) $("vh-note").textContent = videoLift === null
+      ? "Mark the liftoff frame first: the overlay needs it to line the data up with the video."
+      : A?.hrFrozen ? `Acceleration and roll rate show "no data" from ${(A.hrFrozen.t0 - liftT()).toFixed(1)} s to ${(A.hrFrozen.t1 - liftT()).toFixed(1)} s, where the high-rate log is frozen.` : "";
+  }
+  drawVideoHud();
+}
+$("vh-toggle").addEventListener("click", () => { hud.on = !hud.on; saveHud(); renderHudControls(); });
+$("vh-items").addEventListener("click", (e) => {
+  const k = (e.target as HTMLElement).closest<HTMLElement>("[data-vh]")?.dataset.vh;
+  if (!k) return;
+  if (k === "clock" || k === "trace" || k === "flash") hud[k] = !hud[k]; else hud.items[k as HudItem] = !hud.items[k as HudItem];
+  saveHud(); renderHudControls();
+});
+$("vh-layout").addEventListener("change", (e) => { hud.layout = (e.target as HTMLSelectElement).value as HudOptions["layout"]; saveHud(); drawVideoHud(); });
+$("vh-size").addEventListener("change", (e) => { hud.size = (e.target as HTMLSelectElement).value as HudOptions["size"]; saveHud(); drawVideoHud(); });
+$("vh-full").addEventListener("click", () => {
+  const wrap = $("video-wrap");
+  if (document.fullscreenElement) void document.exitFullscreen(); else void wrap.requestFullscreen?.().catch(() => undefined);
+});
+new ResizeObserver(() => drawVideoHud()).observe($("video-wrap"));
+document.addEventListener("fullscreenchange", () => requestAnimationFrame(drawVideoHud));
+video.addEventListener("loadedmetadata", () => drawVideoHud());
+video.addEventListener("timeupdate", () => { if (!playing) drawVideoHud(); });
+onUnitsChange(() => drawVideoHud());
+
+/** play the video once from the start and record it with the overlay drawn in */
+async function saveVideoWithHud() {
+  if (hudSaving) { hudSaving.stop = true; return; }
+  if (!A || !flight || !video.src || videoLift === null) return;
+  const note = $("vh-note");
+  if (typeof MediaRecorder === "undefined" || !video.videoWidth) { note.textContent = "This browser can't record video here. Chrome, Edge and Firefox can."; return; }
+  pause();
+  // the picture at its own size, up to 1920 wide, even dimensions
+  const k = Math.min(1, 1920 / video.videoWidth);
+  const cv2 = document.createElement("canvas");
+  cv2.width = Math.round((video.videoWidth * k) / 2) * 2;
+  cv2.height = Math.round((video.videoHeight * k) / 2) * 2;
+  const ctx = cv2.getContext("2d")!;
+  const stream = cv2.captureStream(30);
+  // the video's own sound, when the browser can hand it over
+  let audio = false;
+  try {
+    const cap = (video as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream?.();
+    for (const tr of cap?.getAudioTracks() ?? []) { stream.addTrack(tr); audio = true; }
+  } catch { /* picture only */ }
+  const types = audio ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"] : ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  const mime = types.find((m) => MediaRecorder.isTypeSupported(m));
+  if (!mime) { note.textContent = "This browser can't record WebM video. Chrome, Edge and Firefox can."; return; }
+  let rec: MediaRecorder;
+  try { rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 10_000_000 }); }
+  catch { note.textContent = "The recorder would not start in this browser."; return; }
+  const chunks: Blob[] = [];
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  const done = new Promise<Blob>((res) => { rec.onstop = () => res(new Blob(chunks, { type: "video/webm" })); });
+  const state = { stop: false };
+  hudSaving = state;
+  renderHudControls();
+  const lift0 = videoLift, opts: HudOptions = { ...hud, on: true };
+  const paint = () => {
+    ctx.drawImage(video, 0, 0, cv2.width, cv2.height);
+    const ft = liftT() + (video.currentTime - lift0);
+    const f = hudFrame(ft);
+    if (f) drawHud(ctx, cv2.width, cv2.height, f, opts);
+    return ft;
+  };
+  try {
+    video.playbackRate = 1;
+    video.currentTime = 0;
+    await new Promise<void>((res) => video.addEventListener("seeked", () => res(), { once: true }));
+    paint();
+    rec.start(500);
+    await video.play();
+    let lastSeek = 0;
+    await new Promise<void>((resolve) => {
+      const step = (now: number) => {
+        const ft = paint();
+        // the rest of the page follows along, a few times a second
+        if (now - lastSeek > 120) { lastSeek = now; seek(ft); note.textContent = `Recording: ${video.currentTime.toFixed(0)} of ${video.duration.toFixed(0)} s. Keep this tab in front.`; }
+        if (video.ended || video.paused || state.stop) { resolve(); return; }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+  } finally {
+    video.pause();
+    if (rec.state !== "inactive") rec.stop();
+  }
+  const blob = await done;
+  hudSaving = null;
+  renderHudControls();
+  note.textContent = `Saved ${(blob.size / 1048576).toFixed(1)} MB as WebM${audio ? " with sound" : ""}. It plays in Chrome and VLC.`;
+  downloadBlob(`${fileSlug(flightTitle())}-video-overlay.webm`, blob);
+  syncVideo(true);
+}
+$("vh-save").addEventListener("click", () => void saveVideoWithHud());
 
 function seek(time: number) {
   if (!A) return;
@@ -1919,6 +2093,7 @@ function seek(time: number) {
   replay.setTime(t);
   updateHud(t);
   syncVideo();
+  drawVideoHud();
   const now = performance.now();
   if (!playing || now - lastChartUpdate > 66) {
     charts.setPlayhead(t);
