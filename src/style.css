@@ -859,3 +859,15 @@ button.chipline:hover { border-color: var(--line); color: var(--ink, inherit); }
 .topbar { border-bottom: 1px solid transparent; border-image: linear-gradient(90deg, #6ea8ff, #a78bfa 55%, rgba(167, 139, 250, 0)) 1; }
 [data-theme="light"] .btn.primary, [data-theme="light"] .tour .btn.primary { color: #ffffff; }
 [data-theme="light"] .btn.primary:hover { background: #7c52e0; border-color: #7c52e0; }
+
+/* replay readouts: glass panels over the 3D view */
+.hud, .inset {
+  background: linear-gradient(160deg, rgba(20, 18, 44, 0.62), rgba(7, 7, 13, 0.72));
+  border: 1px solid rgba(167, 139, 250, 0.22); border-radius: 14px;
+  backdrop-filter: blur(10px) saturate(1.2); -webkit-backdrop-filter: blur(10px) saturate(1.2);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.hud .phase { letter-spacing: 0.08em; text-transform: uppercase; font-size: 12px; }
+.hud .k { letter-spacing: 0.04em; text-transform: uppercase; font-size: 10.5px; }
+.cam-modes .chip { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); background: rgba(7, 7, 13, 0.55); }
+.cam-modes .chip.active { background: rgba(167, 139, 250, 0.18); border-color: rgba(167, 139, 250, 0.7); }

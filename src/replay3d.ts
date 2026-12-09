@@ -6,7 +6,7 @@ import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { Analysis } from "./analysis";
-import { indexAt, lowerBound } from "./analysis";
+import { flightPhases, indexAt, lowerBound } from "./analysis";
 import type { BlueRavenFlight } from "./parsers/blueRaven";
 import { sampleAt, type ActiveCompare } from "./compare";
 import { EarthTerrain } from "./earth";
@@ -16,55 +16,140 @@ export type CameraMode = "follow" | "overview" | "ground" | "tour";
 
 const COLORS = {
   bg: 0x07070d,
-  ground: 0x111723,
-  grid: 0x24304a,
-  gridMajor: 0x34436a,
+  horizon: 0x100e2c,
+  ground: 0x0a0a14,
+  grid: 0x1d1d38,
+  gridMajor: 0x34346e,
   descent: 0xffa64d,
   shadow: 0x5a6a8a,
 };
 
+/** soft round dot, white in the middle and clear at the edge: glows, smoke puffs, pad light */
+function softDot(inner = "rgba(255,255,255,1)", mid = "rgba(255,255,255,0.35)"): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const ctx = c.getContext("2d")!;
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, inner); g.addColorStop(0.4, mid); g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+let dotTex: THREE.CanvasTexture | undefined;
+const dot = () => (dotTex ??= softDot());
+
 function buildRocket(): THREE.Group {
   // Unit rocket: length 1 along +Y, origin at the centre of mass (about 55% from the nose).
   const g = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe8ecf4, metalness: 0.2, roughness: 0.45 });
-  const r = 0.045;
-  const bodyLen = 0.78;
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(r, r, bodyLen, 24), bodyMat);
-  body.position.y = -0.05;
+  const r = 0.045, bodyLen = 0.74, bodyY = -0.07, noseLen = 0.24;
+  const top = bodyY + bodyLen / 2, base = bodyY - bodyLen / 2;
+  const paint = new THREE.MeshPhysicalMaterial({ color: 0xf1f2f8, metalness: 0.05, roughness: 0.32, clearcoat: 0.7, clearcoatRoughness: 0.25 });
+  const dark = new THREE.MeshPhysicalMaterial({ color: 0x1d1b33, metalness: 0.35, roughness: 0.4, clearcoat: 0.5 });
+  const trim = new THREE.MeshPhysicalMaterial({ color: 0x8b6cf0, metalness: 0.2, roughness: 0.35, clearcoat: 0.6 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(r, r, bodyLen, 40), paint);
+  body.position.y = bodyY;
   g.add(body);
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(r, 0.22, 24), new THREE.MeshStandardMaterial({ color: 0x3c4b6e, metalness: 0.3, roughness: 0.4 }));
-  nose.position.y = -0.05 + bodyLen / 2 + 0.11;
-  g.add(nose);
+  // tangent-ogive nose cone
+  const rho = (r * r + noseLen * noseLen) / (2 * r);
+  const prof: THREE.Vector2[] = [];
+  for (let k = 0; k <= 24; k++) {
+    const x = (k / 24) * noseLen; // from the tip
+    prof.push(new THREE.Vector2(Math.max(0.0005, Math.sqrt(rho * rho - (noseLen - x) ** 2) + r - rho), top + noseLen - x));
+  }
+  g.add(new THREE.Mesh(new THREE.LatheGeometry(prof.reverse(), 40), trim));
+  // bands: nose shoulder, avionics bay, fin can
+  const band = (y: number, h: number, mat: THREE.Material) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.012, r * 1.012, h, 40), mat);
+    m.position.y = y;
+    g.add(m);
+  };
+  band(top - 0.012, 0.024, dark);
+  band(bodyY + 0.06, 0.05, dark);
+  band(bodyY + 0.105, 0.012, trim);
+  band(base + 0.2, 0.012, trim);
   // roll reference stripe along one side of the body
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.012, bodyLen * 0.92, 0.02), new THREE.MeshStandardMaterial({ color: 0xff4d6d }));
-  stripe.position.set(0, -0.05, r);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.01, bodyLen * 0.9, 0.012), new THREE.MeshStandardMaterial({ color: 0xff4d6d, roughness: 0.4 }));
+  stripe.position.set(0, bodyY, r);
   g.add(stripe);
-  // fins: one red (roll reference), three dark
+  // fins with real thickness and broken edges: one red (roll reference), three dark
   const finShape = new THREE.Shape();
   finShape.moveTo(0, 0);
-  finShape.lineTo(0.11, -0.05);
-  finShape.lineTo(0.11, -0.13);
-  finShape.lineTo(0, -0.16);
+  finShape.lineTo(0.115, -0.07);
+  finShape.lineTo(0.115, -0.135);
+  finShape.lineTo(0, -0.17);
   finShape.closePath();
-  const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.008, bevelEnabled: false });
-  finGeo.translate(0, 0, -0.004);
+  const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.006, bevelEnabled: true, bevelThickness: 0.002, bevelSize: 0.003, bevelSegments: 2 });
+  finGeo.translate(0, 0, -0.003);
+  const finRef = new THREE.MeshPhysicalMaterial({ color: 0xff4d6d, roughness: 0.4, clearcoat: 0.5, side: THREE.DoubleSide });
+  const finDark = new THREE.MeshPhysicalMaterial({ color: 0x23213f, roughness: 0.4, clearcoat: 0.5, metalness: 0.2, side: THREE.DoubleSide });
   for (let k = 0; k < 4; k++) {
-    const fin = new THREE.Mesh(finGeo, new THREE.MeshStandardMaterial({ color: k === 0 ? 0xff4d6d : 0x2a3550, side: THREE.DoubleSide }));
+    const fin = new THREE.Mesh(finGeo, k === 0 ? finRef : finDark);
     const holder = new THREE.Group();
-    fin.position.set(r, -0.05 - bodyLen / 2 + 0.16, 0);
+    fin.position.set(r * 0.97, base + 0.18, 0);
     holder.add(fin);
     holder.rotation.y = (k * Math.PI) / 2 - Math.PI / 2; // fin 0 lines up with the stripe
     g.add(holder);
   }
-  // motor flame, shown during boost
-  const flame = new THREE.Mesh(
-    new THREE.ConeGeometry(r * 0.9, 0.3, 16, 1, true),
-    new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.85 }),
-  );
-  flame.rotation.x = Math.PI;
-  flame.position.y = -0.05 - bodyLen / 2 - 0.15;
+  // motor nozzle
+  const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.5, r * 0.62, 0.03, 24, 1, true), new THREE.MeshStandardMaterial({ color: 0x0c0c14, metalness: 0.6, roughness: 0.5, side: THREE.DoubleSide }));
+  nozzle.position.y = base - 0.015;
+  g.add(nozzle);
+  // motor flame, shown during boost: a hot core inside a wider plume, plus a glow
+  const flame = new THREE.Group();
   flame.name = "flame";
+  flame.position.y = base - 0.03;
+  const cone = (rad: number, len: number, color: number, opacity: number) => {
+    const m = new THREE.Mesh(
+      new THREE.ConeGeometry(rad, len, 20, 1, true),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    m.rotation.x = Math.PI;
+    m.position.y = -len / 2;
+    flame.add(m);
+  };
+  cone(r * 0.85, 0.42, 0xff7a2e, 0.55);
+  cone(r * 0.6, 0.3, 0xffc46b, 0.8);
+  cone(r * 0.32, 0.18, 0xfff4d6, 0.95);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot(), color: 0xffa24a, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false }));
+  glow.scale.setScalar(0.34);
+  glow.position.y = -0.06;
+  flame.add(glow);
   g.add(flame);
+  return g;
+}
+
+/** parachute: striped canopy, shroud lines to a confluence point, and a riser down to the rocket */
+function buildChute(): THREE.Group {
+  const g = new THREE.Group();
+  const c = document.createElement("canvas");
+  c.width = 256; c.height = 4;
+  const ctx = c.getContext("2d")!;
+  for (let k = 0; k < 12; k++) { ctx.fillStyle = k % 2 ? "#f4f2ff" : "#8b6cf0"; ctx.fillRect((k * 256) / 12, 0, 256 / 12 + 1, 4); }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const cap = Math.PI / 2.25;
+  const canopy = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 36, 12, 0, Math.PI * 2, 0, cap),
+    new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.75 }),
+  );
+  canopy.name = "canopy";
+  canopy.scale.y = 0.72; // flatter than a ball
+  g.add(canopy);
+  const rimR = Math.sin(cap), rimY = Math.cos(cap) * 0.72, conf = -1.5;
+  const pts: number[] = [];
+  for (let k = 0; k < 12; k++) {
+    const a = ((k + 0.5) / 12) * Math.PI * 2;
+    pts.push(Math.cos(a) * rimR, rimY, Math.sin(a) * rimR, 0, conf, 0);
+  }
+  const lineMat = new THREE.LineBasicMaterial({ color: 0xe6e4f5, transparent: true, opacity: 0.7 });
+  g.add(new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)), lineMat));
+  const riser = new THREE.Line(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute([0, conf, 0, 0, conf - 1, 0], 3)), lineMat);
+  riser.name = "riser";
+  riser.frustumCulled = false;
+  g.add(riser);
+  g.userData.conf = conf;
   return g;
 }
 
@@ -76,13 +161,15 @@ function drawLabel(text: string, color: string): { tex: THREE.CanvasTexture; asp
   const w = Math.ceil(ctx.measureText(text).width) + 28;
   c.width = w; c.height = 52;
   ctx.font = font;
-  ctx.fillStyle = "rgba(11,15,23,0.78)";
+  ctx.fillStyle = "rgba(7,7,13,0.74)";
   ctx.beginPath();
-  ctx.roundRect(0, 0, w, 52, 12);
+  ctx.roundRect(1, 1, w - 2, 50, 25);
   ctx.fill();
   ctx.strokeStyle = color;
-  ctx.lineWidth = 3;
+  ctx.globalAlpha = 0.7;
+  ctx.lineWidth = 2;
   ctx.stroke();
+  ctx.globalAlpha = 1;
   ctx.fillStyle = color;
   ctx.textBaseline = "middle";
   ctx.fillText(text, 14, 27);
@@ -100,13 +187,6 @@ function textSprite(text: string | (() => string), color: string): THREE.Sprite 
   s.renderOrder = 10;
   if (typeof text === "function") { s.userData.textFn = text; s.userData.color = color; }
   return s;
-}
-
-function speedColor(v: number, vmax: number, out: THREE.Color) {
-  // blue -> cyan -> yellow -> red
-  const x = Math.min(1, Math.max(0, v / Math.max(1, vmax)));
-  out.setHSL(0.62 - 0.62 * x, 0.85, 0.58);
-  return out;
 }
 
 export class Replay3D {
@@ -147,6 +227,10 @@ export class Replay3D {
   private grid?: THREE.GridHelper;
   private groundMesh?: THREE.Mesh;
   private skyTex: THREE.Texture;
+  private nightTex: THREE.Texture;
+  private padGlow?: THREE.Mesh;
+  private smoke: THREE.Sprite[] = [];
+  private camTween: { fromPos: THREE.Vector3; fromTarget: THREE.Vector3; toPos: THREE.Vector3; toTarget: THREE.Vector3; t0: number; dur: number } | null = null;
   /** Earth view availability and loading progress: available=false when there is no GPS */
   onSatellite?: (available: boolean, progress: number) => void;
   private cmpMarkers: { mesh: THREE.Object3D; c: ActiveCompare }[] = [];
@@ -168,13 +252,29 @@ export class Replay3D {
     this.controls.dampingFactor = 0.12;
     this.controls.maxPolarAngle = Math.PI * 0.495;
     this.controls.addEventListener("start", () => {
+      this.camTween = null;
       if (this.mode === "tour") {
         this.mode = "follow";
         this.onCameraMode?.("follow");
       }
     });
 
-    this.scene.fog = new THREE.Fog(COLORS.bg, 20000, 120000);
+    this.scene.fog = new THREE.Fog(COLORS.horizon, 20000, 120000);
+    {
+      // grid view sky: black overhead, deep violet at the horizon
+      const c = document.createElement("canvas");
+      c.width = 2; c.height = 256;
+      const ctx = c.getContext("2d")!;
+      const g = ctx.createLinearGradient(0, 0, 0, 256);
+      g.addColorStop(0, "#04040a");
+      g.addColorStop(0.42, "#0b0a20");
+      g.addColorStop(0.68, "#100e2c");
+      g.addColorStop(1, "#100e2c");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 2, 256);
+      this.nightTex = new THREE.CanvasTexture(c);
+      this.nightTex.colorSpace = THREE.SRGBColorSpace;
+    }
     {
       // sky gradient for Earth view
       const c = document.createElement("canvas");
@@ -189,35 +289,45 @@ export class Replay3D {
       this.skyTex = new THREE.CanvasTexture(c);
       this.skyTex.colorSpace = THREE.SRGBColorSpace;
     }
-    this.scene.add(new THREE.HemisphereLight(0xbcd2ff, 0x1a2030, 1.1));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    this.scene.add(new THREE.HemisphereLight(0xcdd6ff, 0x1c1a34, 1.15));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.9);
     sun.position.set(-3, 5, 2);
     this.scene.add(sun);
+    // cool rim light from behind, so the dark side of the rocket still has an edge
+    const rim = new THREE.DirectionalLight(0x8f7bff, 0.9);
+    rim.position.set(4, 1.5, -3);
+    this.scene.add(rim);
     this.scene.add(this.worldGroup);
     this.scene.add(this.cmpGroup);
     this.scene.add(this.rocket);
 
     this.dropLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
-      new THREE.LineDashedMaterial({ color: COLORS.shadow, dashSize: 40, gapSize: 30, transparent: true, opacity: 0.8 }),
+      new THREE.LineDashedMaterial({ color: COLORS.shadow, dashSize: 40, gapSize: 30, transparent: true, opacity: 0.6 }),
     );
     this.scene.add(this.dropLine);
+    // the rocket's spot on the ground: a soft disc of light with a thin ring
     this.groundRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.8, 1, 40),
-      new THREE.MeshBasicMaterial({ color: 0x8fb4ff, transparent: true, opacity: 0.6, side: THREE.DoubleSide }),
+      new THREE.RingGeometry(0.86, 1, 48),
+      new THREE.MeshBasicMaterial({ color: 0xa9b8ff, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }),
     );
+    this.groundRing.add(new THREE.Mesh(
+      new THREE.CircleGeometry(1.6, 40),
+      new THREE.MeshBasicMaterial({ map: dot(), color: 0x7f8cff, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending }),
+    ));
     this.groundRing.rotation.x = -Math.PI / 2;
     this.scene.add(this.groundRing);
 
-    this.chute = new THREE.Group();
-    const canopy = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2.4),
-      new THREE.MeshStandardMaterial({ color: 0xff7a3d, side: THREE.DoubleSide, roughness: 0.8 }),
-    );
-    canopy.name = "canopy";
-    this.chute.add(canopy);
+    this.chute = buildChute();
     this.chute.visible = false;
     this.scene.add(this.chute);
+    // exhaust smoke: a string of soft puffs left along the path during the burn
+    for (let k = 0; k < 56; k++) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot(), color: 0xd9d6e8, transparent: true, opacity: 0, depthWrite: false }));
+      sp.visible = false;
+      this.smoke.push(sp);
+      this.scene.add(sp);
+    }
 
     // inset (attitude) view: rocket alone with world axes, camera fixed beside it
     this.insetRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -226,7 +336,10 @@ export class Replay3D {
     this.insetCam = new THREE.PerspectiveCamera(32, 1, 0.01, 50);
     this.insetCam.position.set(0, 0.35, 2.6);
     this.insetCam.lookAt(0, 0, 0);
-    this.insetScene.add(new THREE.HemisphereLight(0xdde7ff, 0x202838, 1.3));
+    this.insetScene.add(new THREE.HemisphereLight(0xdde7ff, 0x22203c, 1.3));
+    const rim2 = new THREE.DirectionalLight(0x8f7bff, 0.8);
+    rim2.position.set(3, 1, -3);
+    this.insetScene.add(rim2);
     const s2 = new THREE.DirectionalLight(0xffffff, 1.4);
     s2.position.set(-2, 3, 3);
     this.insetScene.add(s2);
@@ -237,7 +350,7 @@ export class Replay3D {
     axis(new THREE.Vector3(1, 0, 0), 0x5cc8ff); // downrange
     axis(new THREE.Vector3(0, 0, -1), 0xf5c26b); // crossrange
     const ringGeo = new THREE.RingGeometry(0.55, 0.56, 64);
-    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0x34436a, side: THREE.DoubleSide }));
+    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0x3a3a78, side: THREE.DoubleSide }));
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = -0.62;
     this.insetScene.add(ring);
@@ -292,15 +405,26 @@ export class Replay3D {
 
     // ground + grid
     const size = Math.ceil((this.extent * 2.4) / 1000) * 1000;
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshStandardMaterial({ color: COLORS.ground, roughness: 1 }));
+    // ground and grid run well past where the haze closes in, so neither shows an edge
+    const far = size * 3;
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(far, far), new THREE.MeshStandardMaterial({ color: COLORS.ground, roughness: 1 }));
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -1;
     this.worldGroup.add(ground);
-    const grid = new THREE.GridHelper(size, size / 250, COLORS.gridMajor, COLORS.grid);
+    const grid = new THREE.GridHelper(far, far / 250, COLORS.gridMajor, COLORS.grid);
     (grid.material as THREE.Material).transparent = true;
-    (grid.material as THREE.Material).opacity = 0.55;
+    (grid.material as THREE.Material).opacity = 0.7;
     this.worldGroup.add(grid);
     this.grid = grid;
+    // a pool of light around the pad, so the field does not read as a flat sheet
+    const glow = new THREE.Mesh(
+      new THREE.CircleGeometry(this.extent * 0.9, 64),
+      new THREE.MeshBasicMaterial({ map: softDot("rgba(140,120,255,0.55)", "rgba(90,110,255,0.16)"), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
+    );
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.y = 0.5;
+    this.worldGroup.add(glow);
+    this.padGlow = glow;
 
     this.groundMesh = ground;
 
@@ -333,9 +457,17 @@ export class Replay3D {
     this.applySatellite();
 
     // pad
-    const pad = new THREE.Mesh(new THREE.CylinderGeometry(30, 30, 4, 24), new THREE.MeshStandardMaterial({ color: 0x7bd88f }));
+    // launch pad: a plate with a lit rim, and the rail
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(26, 30, 4, 40), new THREE.MeshStandardMaterial({ color: 0x1b1a30, metalness: 0.5, roughness: 0.5 }));
     pad.position.y = 2;
     this.worldGroup.add(pad);
+    const padRim = new THREE.Mesh(new THREE.TorusGeometry(28, 1.2, 8, 48), new THREE.MeshBasicMaterial({ color: 0x7bd88f }));
+    padRim.rotation.x = Math.PI / 2;
+    padRim.position.y = 4.2;
+    this.worldGroup.add(padRim);
+    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 46, 8), new THREE.MeshStandardMaterial({ color: 0x9a9ab5, metalness: 0.7, roughness: 0.35 }));
+    rail.position.set(-5, 27, 0);
+    this.worldGroup.add(rail);
     const padLabel = textSprite("Pad", "#7bd88f");
     padLabel.position.set(0, 120, 0);
     this.addLabel(padLabel);
@@ -353,34 +485,30 @@ export class Replay3D {
     this.addLabel(drL);
     this.addLabel(crL);
 
-    // ascent path, coloured by speed
-    const pos: number[] = [], col: number[] = [];
-    let vmax = 1;
-    for (let i = iL; i <= iA; i++) vmax = Math.max(vmax, a.totalVel[i]);
+    // the whole flight as a faint line, and the part flown so far as a bright one with a glow.
+    // Both are coloured by flight phase (the same colours as the timeline and charts).
+    const phases = flightPhases(a);
     const c = new THREE.Color();
-    const step = 2; // 25 Hz is plenty for the line
-    const pushPt = (i: number, color: THREE.Color) => {
-      pos.push(p.x[i], p.y[i], p.z[i]);
-      col.push(color.r, color.g, color.b);
+    const phaseColor = (time: number) => {
+      const ph = phases.find((x) => time >= x.t0 && time < x.t1) ?? phases[phases.length - 1];
+      return c.set(ph?.color ?? "#ffffff");
     };
-    for (let i = Math.max(0, iL - 1); i <= iA; i += step) pushPt(i, speedColor(a.totalVel[i], vmax, c));
-    pushPt(iA, speedColor(a.totalVel[iA], vmax, c));
-    const ghostGeo = new LineGeometry();
-    ghostGeo.setPositions(pos);
-    ghostGeo.setColors(col);
-    const ghostMat = new LineMaterial({ vertexColors: true, linewidth: 2, transparent: true, opacity: 0.28 });
-    this.lineMats.push(ghostMat);
-    this.worldGroup.add(new Line2(ghostGeo, ghostMat));
-
-    // trail (drawn up to the current time), full ascent + descent
+    const step = 2; // 25 Hz is plenty for the line
     const tp: number[] = [], tc: number[] = [];
     const trailT: number[] = [];
     for (let i = Math.max(0, iL - 1); i < p.t.length; i += step) {
       tp.push(p.x[i], p.y[i], p.z[i]);
-      if (i <= iA) speedColor(a.totalVel[i], vmax, c); else c.setHex(COLORS.descent);
+      phaseColor(p.t[i]);
       tc.push(c.r, c.g, c.b);
       trailT.push(p.t[i]);
     }
+    const ghostGeo = new LineGeometry();
+    ghostGeo.setPositions(tp);
+    ghostGeo.setColors(tc);
+    const ghostMat = new LineMaterial({ vertexColors: true, linewidth: 1.5, transparent: true, opacity: 0.3 });
+    this.lineMats.push(ghostMat);
+    this.worldGroup.add(new Line2(ghostGeo, ghostMat));
+
     this.trailGeo = new LineGeometry();
     this.trailGeo.setPositions(tp);
     this.trailGeo.setColors(tc);
@@ -389,6 +517,13 @@ export class Replay3D {
     this.lineMats.push(trailMat);
     this.trail = new Line2(this.trailGeo, trailMat);
     this.trail.frustumCulled = false;
+    // the glow: a wider, faint copy. Writing depth and drawing only where nothing nearer-or-equal has
+    // been drawn keeps the round joints of neighbouring segments from piling up into beads.
+    const haloMat = new LineMaterial({ vertexColors: true, linewidth: 11, transparent: true, opacity: 0.22, depthWrite: true, depthFunc: THREE.LessDepth });
+    this.lineMats.push(haloMat);
+    const halo = new Line2(this.trailGeo, haloMat);
+    halo.frustumCulled = false;
+    this.worldGroup.add(halo);
 
     // ground track: the flight's shadow on the ground (draped on terrain in Earth view)
     this.trackXZ = [];
@@ -397,7 +532,7 @@ export class Replay3D {
     this.trackDraped = null;
     this.groundTrackGeo = new LineGeometry();
     this.groundTrackGeo.setPositions(this.trackPositions(false));
-    const gtMat = new LineMaterial({ color: 0xff7a1a, linewidth: 3, transparent: true, opacity: 0.75 });
+    const gtMat = new LineMaterial({ color: 0xa9b8ff, linewidth: 2.5, transparent: true, opacity: 0.6 });
     this.lineMats.push(gtMat);
     this.groundTrack = new Line2(this.groundTrackGeo, gtMat);
     this.groundTrack.frustumCulled = false;
@@ -438,6 +573,15 @@ export class Replay3D {
 
     // descent: without GPS the horizontal position is unknown, so it is drawn straight down from apogee
     const apo = new THREE.Vector3(p.x[iA], p.y[iA], p.z[iA]);
+    {
+      // a thin plumb line from apogee to the ground, to read the height against
+      const plumb = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([apo, new THREE.Vector3(apo.x, 0, apo.z)]),
+        new THREE.LineDashedMaterial({ color: 0xf5c26b, dashSize: 28, gapSize: 36, transparent: true, opacity: 0.35 }),
+      );
+      plumb.computeLineDistances();
+      this.worldGroup.add(plumb);
+    }
     if (!a.gps) {
     const descGeo = new THREE.BufferGeometry().setFromPoints([apo, new THREE.Vector3(apo.x, 0, apo.z)]);
     const descLine = new THREE.Line(descGeo, new THREE.LineDashedMaterial({ color: COLORS.descent, dashSize: 60, gapSize: 50, transparent: true, opacity: 0.5 }));
@@ -468,6 +612,9 @@ export class Replay3D {
       const dot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: e.color }));
       dot.position.copy(at);
       dot.userData.marker = true;
+      const mh = new THREE.Sprite(new THREE.SpriteMaterial({ map: softDot(), color: e.color, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
+      mh.scale.setScalar(6);
+      dot.add(mh);
       this.worldGroup.add(dot);
       const label = textSprite(`${e.label}  T+${e.t.toFixed(1)}s`, e.color);
       label.position.copy(at);
@@ -535,6 +682,7 @@ export class Replay3D {
     if (this.earth) this.earth.group.visible = show;
     if (this.grid) this.grid.visible = !show;
     if (this.groundMesh) this.groundMesh.visible = !show;
+    if (this.padGlow) this.padGlow.visible = !show;
     const fog = this.scene.fog as THREE.Fog;
     if (show) {
       this.scene.background = this.skyTex;
@@ -543,9 +691,10 @@ export class Replay3D {
       fog.near = 60000; fog.far = 520000;
       this.controls.maxDistance = 350000;
     } else {
-      this.scene.background = null;
-      fog.color.set(COLORS.bg);
-      fog.near = 20000; fog.far = 120000;
+      this.scene.background = this.nightTex;
+      fog.color.set(COLORS.horizon);
+      // the grid fades into the horizon instead of ending at an edge
+      fog.near = this.extent * 1.5; fog.far = this.extent * 3.4;
       this.controls.maxDistance = Infinity;
     }
   }
@@ -602,6 +751,9 @@ export class Replay3D {
   }
 
   setCameraMode(mode: CameraMode, reset = false) {
+    const fromPos = this.camera.position.clone(), fromTarget = this.controls.target.clone();
+    const glide = !reset && !!this.a && mode !== "tour" && mode !== this.mode;
+    this.camTween = null;
     this.mode = mode;
     if (!this.a) return;
     const p = this.a.path;
@@ -633,6 +785,12 @@ export class Replay3D {
       this.controls.target.copy(this.rocket.position);
     }
     this.lastRocketPos.copy(this.rocket.position);
+    if (glide) {
+      // start from where the camera was and ease over to the new view
+      this.camTween = { fromPos, fromTarget, toPos: this.camera.position.clone(), toTarget: this.controls.target.clone(), t0: performance.now(), dur: 700 };
+      this.camera.position.copy(fromPos);
+      this.controls.target.copy(fromTarget);
+    }
     this.controls.update();
   }
 
@@ -686,7 +844,29 @@ export class Replay3D {
     const tMainFire = ev("fire_Main");
     const tLand = ev("landing") ?? Infinity;
     this.chute.visible = tApoFire !== undefined && t >= tApoFire && t < tLand;
-    this.chute.userData.size = tMainFire !== undefined && t >= tMainFire ? 1 : 0.4;
+    const mainOut = tMainFire !== undefined && t >= tMainFire;
+    // the canopy takes a moment to fill: it grows from a streamer to full size
+    const since = t - (mainOut ? tMainFire! : tApoFire ?? t);
+    const fill = Math.min(1, Math.max(0.15, since / (mainOut ? 1.2 : 0.6)));
+    this.chute.userData.size = (mainOut ? 1 : 0.4) * (mainOut ? 0.4 + 0.6 * fill : fill);
+    this.chute.userData.sway = t;
+    ((this.chute.getObjectByName("canopy") as THREE.Mesh).material as THREE.MeshStandardMaterial).color.set(mainOut ? 0xffffff : 0xffc9a0);
+
+    // smoke: puffs left behind along the path while the motor burns, thinning out afterwards
+    const N = this.smoke.length, gap = 0.055;
+    for (let k = 0; k < N; k++) {
+      const sp = this.smoke[k], age = 0.05 + k * gap, ts = t - age;
+      const on = ts >= liftoff && ts <= burnout && t >= liftoff;
+      sp.visible = on;
+      if (!on) continue;
+      this.pathPos(ts, (sp.userData.p ??= new THREE.Vector3()) as THREE.Vector3);
+      sp.userData.age = age;
+      // each puff has its own fixed drift direction, picked from the moment it was made
+      const seed = Math.floor(ts / gap);
+      sp.userData.dx = Math.sin(seed * 12.9898) * 0.5;
+      sp.userData.dz = Math.cos(seed * 78.233) * 0.5;
+      (sp.material as THREE.SpriteMaterial).opacity = 0.5 * (1 - k / N) ** 1.4;
+    }
 
     // trail
     if (this.trailGeo) {
@@ -726,8 +906,23 @@ export class Replay3D {
 
   private frame() {
     if (this.a) {
+      const now = performance.now();
+      // an eased move between camera views instead of a jump
+      const tw = this.camTween;
+      if (tw) {
+        const u = Math.min(1, (now - tw.t0) / tw.dur), k = u * u * (3 - 2 * u);
+        if (this.mode === "follow") {
+          const d = new THREE.Vector3().subVectors(this.rocket.position, this.lastRocketPos);
+          tw.toPos.add(d); tw.toTarget.add(d);
+        }
+        this.camera.position.lerpVectors(tw.fromPos, tw.toPos, k);
+        this.controls.target.lerpVectors(tw.fromTarget, tw.toTarget, k);
+        if (u >= 1) this.camTween = null;
+      }
       // follow mode: carry the camera along with the rocket so orbiting still works
-      if (this.mode === "follow") {
+      if (tw) {
+        // the tween is driving the camera this frame
+      } else if (this.mode === "follow") {
         const d = new THREE.Vector3().subVectors(this.rocket.position, this.lastRocketPos);
         this.camera.position.add(d);
         this.controls.target.add(d);
@@ -751,15 +946,38 @@ export class Replay3D {
 
       // keep the rocket and markers a readable size at any zoom
       const camDist = this.camera.position.distanceTo(this.rocket.position);
-      const len = Math.max(9, camDist * 0.07);
+      const len = Math.max(9, camDist * 0.085);
       this.rocket.scale.setScalar(len);
+      // flame flicker
+      for (const r of [this.rocket, this.insetRocket]) {
+        const fl = r.getObjectByName("flame");
+        if (fl?.visible) fl.scale.set(1, 0.85 + 0.2 * Math.abs(Math.sin(now * 0.031)) + 0.12 * Math.random(), 1);
+      }
+      for (const sp of this.smoke) {
+        if (!sp.visible) continue;
+        const age = sp.userData.age as number, d = len * 0.35 * age;
+        sp.position.copy(sp.userData.p as THREE.Vector3);
+        sp.position.x += (sp.userData.dx as number) * d;
+        sp.position.z += (sp.userData.dz as number) * d;
+        sp.scale.setScalar(len * (0.12 + 0.6 * age));
+      }
       if (this.chute.visible) {
-        const s = len * (this.chute.userData.size as number) * 0.5;
+        const s = len * (this.chute.userData.size as number) * 0.55;
+        const sway = this.chute.userData.sway as number;
+        // the canopy drifts a little off to one side and rocks, the way a real one breathes
+        const off = new THREE.Vector3(Math.sin(sway * 0.9) * 0.12, 1, Math.cos(sway * 0.7) * 0.12).multiplyScalar(len * 0.85 + s * 1.5);
         this.chute.scale.setScalar(s);
-        this.chute.position.copy(this.rocket.position).add(new THREE.Vector3(0, len * 0.9 + s, 0));
+        this.chute.position.copy(this.rocket.position).add(off);
+        this.chute.rotation.set(Math.sin(sway * 1.3) * 0.1, sway * 0.15, Math.cos(sway * 1.1) * 0.1);
+        // riser from the confluence point down to the rocket
+        const riser = this.chute.getObjectByName("riser") as THREE.Line;
+        const end = this.chute.worldToLocal(this.rocket.position.clone());
+        const arr = riser.geometry.attributes.position.array as Float32Array;
+        arr[3] = end.x; arr[4] = end.y; arr[5] = end.z;
+        riser.geometry.attributes.position.needsUpdate = true;
       }
       this.groundRing.scale.setScalar(Math.max(15, camDist * 0.02));
-      for (const { mesh } of this.cmpMarkers) mesh.scale.setScalar(Math.max(9, this.camera.position.distanceTo(mesh.position) * 0.07));
+      for (const { mesh } of this.cmpMarkers) mesh.scale.setScalar(Math.max(9, this.camera.position.distanceTo(mesh.position) * 0.085));
       for (const o of this.worldGroup.children) {
         if (o.userData.marker) o.scale.setScalar(Math.max(6, this.camera.position.distanceTo(o.position) * 0.006));
       }
