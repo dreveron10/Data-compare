@@ -38,7 +38,10 @@ export interface HudFrame {
   time: string;
   phase: string;
   /** value text and unit for each number; value "no data" when the log has nothing real there */
-  values: Partial<Record<HudItem, { value: string; unit: string }>>;
+  values: Partial<Record<HudItem, { value: string; unit: string; slot?: string; unitSlot?: string }>>;
+  /** `slot` is the widest text that number takes during the flight: its place is reserved, so the
+   *  numbers beside it never shift when it gains or loses a digit. `unitSlot` keeps the unit's room
+   *  when a value like "no data" is shown without one. */
   /** altitude over the flight, any consistent units, and where "now" is (0..1 along t, or null before/after) */
   /** roll angle now (degrees) and roll rate (degrees/s) for the roll dial; null where there is no real data */
   roll?: { deg: number; rate: number | null } | null;
@@ -58,6 +61,44 @@ export function hudFlash(events: { label: string; t: number }[], t: number, hold
 const INK = "#f2f5fa", DIM = "rgba(242,245,250,0.72)", PLATE = "rgba(5,5,10,0.72)", SIGNAL = "#a78bfa";
 const SIZE = { s: 0.8, m: 1, l: 1.3 };
 const FONT = "Barlow, system-ui, sans-serif";
+
+/** width of a number drawn with every digit in a cell of the same width */
+function numWidth(ctx: CanvasRenderingContext2D, s: string): number {
+  const d = ctx.measureText("0").width;
+  let w = 0;
+  for (const ch of s) w += ch >= "0" && ch <= "9" ? d : ctx.measureText(ch).width;
+  return w;
+}
+/** draw a number so its digits do not jiggle as they change (each sits centred in an equal cell) */
+function drawNum(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, align: "left" | "right" = "left"): number {
+  const w = numWidth(ctx, s), d = ctx.measureText("0").width;
+  const keep = ctx.textAlign;
+  ctx.textAlign = "left";
+  let cx = align === "right" ? x - w : x;
+  for (const ch of s) {
+    const cw = ctx.measureText(ch).width;
+    if (ch >= "0" && ch <= "9") { ctx.fillText(ch, cx + (d - cw) / 2, y); cx += d; } else { ctx.fillText(ch, cx, y); cx += cw; }
+  }
+  ctx.textAlign = keep;
+  return w;
+}
+/** the room a value takes (font already set): its reserved slot when it has one, else its own width */
+const slotWidth = (ctx: CanvasRenderingContext2D, v: { value: string; slot?: string }) => (v.slot ? numWidth(ctx, v.slot) : numWidth(ctx, v.value));
+/** the unit's room: its own, or the one being kept for it */
+const unitOf = (v: { unit: string; unitSlot?: string }) => v.unit || v.unitSlot || "";
+/** draw a value in its slot (font already set at `px`). Text wider than the slot, like "no data", is
+ *  drawn smaller so it still fits and nothing around it moves. Returns the slot's width. */
+function drawValue(ctx: CanvasRenderingContext2D, v: { value: string; slot?: string }, x: number, y: number, px: number, align: "left" | "right" = "left", spare = 0): number {
+  const w = slotWidth(ctx, v), own = numWidth(ctx, v.value);
+  if (own > w + 0.5) {
+    // `spare` is room after the slot that is free too (an unused unit)
+    const font = ctx.font, k = Math.min(1, (w + spare) / own);
+    ctx.font = font.replace(/[\d.]+px/, `${px * k}px`);
+    drawNum(ctx, v.value, x + w + spare, y, "right");
+    ctx.font = font;
+  } else drawNum(ctx, v.value, align === "right" ? x + w : x, y, align);
+  return w;
+}
 
 function plate(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.fillStyle = PLATE;
@@ -150,10 +191,10 @@ export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: 
       ctx.font = valueFont;
       let w = 0;
       for (const r of rows) {
-        ctx.font = valueFont; const vw = ctx.measureText(r.value).width;
-        ctx.font = unitFont; w = Math.max(w, vw + 6 * u + ctx.measureText(r.unit).width);
+        ctx.font = valueFont; const vw = slotWidth(ctx, r);
+        ctx.font = unitFont; w = Math.max(w, vw + 6 * u + ctx.measureText(unitOf(r)).width);
         ctx.font = labelFont; w = Math.max(w, ctx.measureText(r.label).width);
-        if (r.key === "roll" && dial) w = Math.max(w, vw + 6 * u + ctx.measureText(r.unit).width + dialW);
+        if (r.key === "roll" && dial) w = Math.max(w, vw + 6 * u + ctx.measureText(unitOf(r)).width + dialW);
       }
       if (head) { ctx.font = headFont; w = Math.max(w, ctx.measureText(head).width); }
       const bw = w + pad * 2, bh = headH + rows.length * rowH + pad * 1.4;
@@ -162,8 +203,8 @@ export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: 
       if (head) { ctx.font = headFont; ctx.fillStyle = SIGNAL; ctx.fillText(head, m + pad, y + 20 * u); y += headH; }
       for (const r of rows) {
         ctx.font = labelFont; ctx.fillStyle = DIM; ctx.fillText(r.label, m + pad, y + 15 * u);
-        ctx.font = valueFont; ctx.fillStyle = INK; ctx.fillText(r.value, m + pad, y + 45 * u);
-        const vw = ctx.measureText(r.value).width;
+        ctx.font = valueFont; ctx.fillStyle = INK;
+        const vw = drawValue(ctx, r, m + pad, y + 45 * u, 30 * u, "right");
         ctx.font = unitFont; ctx.fillStyle = DIM; ctx.fillText(r.unit, m + pad + vw + 6 * u, y + 45 * u);
         if (r.key === "roll" && dial) drawRollDial(ctx, m + bw - pad - dialR, y + 28 * u, dialR, dial.deg, dial.rate, u);
         y += rowH;
@@ -182,7 +223,7 @@ export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: 
     if (head) {
       ctx.font = headFont; ctx.fillStyle = SIGNAL;
       ctx.fillText(f.phase, x, y0 + 30 * u);
-      ctx.fillStyle = INK; ctx.fillText(f.time, x, y0 + 60 * u);
+      ctx.fillStyle = INK; drawNum(ctx, f.time, x, y0 + 60 * u);
       x += Math.max(ctx.measureText(f.phase).width, ctx.measureText(f.time).width) + 28 * u;
     }
     const traceW = o.trace && f.trace ? Math.min(W * 0.22, 260 * u) : 0;
@@ -192,8 +233,8 @@ export function drawHud(ctx: CanvasRenderingContext2D, W: number, H: number, f: 
     for (const r of rows) {
       if (r.key === "roll" && dial) { drawRollDial(ctx, x + dialR, y0 + bh / 2 + 2 * u, dialR, dial.deg, dial.rate, u); x += dialW; }
       ctx.font = labelFont; ctx.fillStyle = DIM; ctx.fillText(r.label, x, y0 + 24 * u, colW - 8 * u);
-      ctx.font = valueFont; ctx.fillStyle = INK; ctx.fillText(r.value, x, y0 + 60 * u);
-      const vw = ctx.measureText(r.value).width;
+      ctx.font = valueFont; ctx.fillStyle = INK;
+      const vw = drawValue(ctx, r, x, y0 + 60 * u, 30 * u, "right");
       ctx.font = unitFont; ctx.fillStyle = DIM; ctx.fillText(r.unit, x + vw + 6 * u, y0 + 60 * u);
       x += colW;
     }
@@ -215,7 +256,7 @@ const SHORT: Record<HudItem, string> = { alt: "ALT", vel: "VEL", acc: "ACC", rol
 /** no boxes: thin numbers along the bottom over a soft fade, a hairline timeline with event ticks */
 function drawMinimal(
   ctx: CanvasRenderingContext2D, W: number, H: number, f: HudFrame, o: HudOptions,
-  rows: { key: HudItem; label: string; value: string; unit: string }[], dial: { deg: number; rate: number | null } | null, u0: number,
+  rows: { key: HudItem; label: string; value: string; unit: string; slot?: string }[], dial: { deg: number; rate: number | null } | null, u0: number,
 ) {
   const m = Math.max(10, W * 0.036);
   const timeline = o.trace && !!f.trace && f.trace.t1 > f.trace.t0;
@@ -223,12 +264,12 @@ function drawMinimal(
     const gap = 34 * u, r = 20 * u;
     let w = 0;
     for (const it of rows) {
-      ctx.font = `300 ${42 * u}px ${FONT}`; const vw = ctx.measureText(it.value).width;
-      ctx.font = `400 ${15 * u}px ${FONT}`; const uw = it.unit ? ctx.measureText(it.unit).width + 6 * u : 0;
+      ctx.font = `300 ${42 * u}px ${FONT}`; const vw = slotWidth(ctx, it);
+      ctx.font = `400 ${15 * u}px ${FONT}`; const uw = unitOf(it) ? ctx.measureText(unitOf(it)).width + 6 * u : 0;
       w += vw + uw + gap + (it.key === "roll" && dial ? r * 2 + 12 * u : 0);
     }
     let cw = 0;
-    if (o.clock) { ctx.font = `300 ${42 * u}px ${FONT}`; cw = ctx.measureText(f.time).width; }
+    if (o.clock) { ctx.font = `300 ${42 * u}px ${FONT}`; cw = numWidth(ctx, f.time); }
     return { w, cw };
   };
   // shrink to fit a narrow picture
@@ -245,9 +286,15 @@ function drawMinimal(
   let x = m;
   for (const it of rows) {
     ctx.font = `500 ${12.5 * u}px ${FONT}`; ctx.fillStyle = DIM; ctx.fillText(SHORT[it.key], x, labelY);
-    ctx.font = `300 ${42 * u}px ${FONT}`; ctx.fillStyle = INK; ctx.fillText(it.value, x, base);
-    let w = ctx.measureText(it.value).width;
-    if (it.unit) { ctx.font = `400 ${15 * u}px ${FONT}`; ctx.fillStyle = DIM; ctx.fillText(it.unit, x + w + 6 * u, base); w += ctx.measureText(it.unit).width + 6 * u; }
+    // the number sits at the right of its reserved slot, hard against its unit, so neither it nor
+    // anything after it moves when a digit comes or goes
+    ctx.font = `300 ${42 * u}px ${FONT}`; ctx.fillStyle = INK;
+    ctx.font = `400 ${15 * u}px ${FONT}`;
+    const uw = unitOf(it) ? ctx.measureText(unitOf(it)).width + 6 * u : 0;
+    ctx.font = `300 ${42 * u}px ${FONT}`;
+    let w = drawValue(ctx, it, x, base, 42 * u, "right", it.unit ? 0 : uw);
+    if (it.unit) { ctx.font = `400 ${15 * u}px ${FONT}`; ctx.fillStyle = DIM; ctx.fillText(it.unit, x + w + 6 * u, base); }
+    w += uw;
     x += w;
     if (it.key === "roll" && dial) { const r = 20 * u; drawRollDial(ctx, x + 12 * u + r, base - 20 * u, r, dial.deg, dial.rate, u * 0.75); x += r * 2 + 12 * u; }
     x += 34 * u;
@@ -255,7 +302,7 @@ function drawMinimal(
   if (o.clock) {
     ctx.textAlign = "right";
     ctx.font = `600 ${12.5 * u}px ${FONT}`; ctx.fillStyle = SIGNAL; ctx.fillText(f.phase.toUpperCase(), W - m, labelY);
-    ctx.font = `300 ${42 * u}px ${FONT}`; ctx.fillStyle = INK; ctx.fillText(f.time, W - m, base);
+    ctx.font = `300 ${42 * u}px ${FONT}`; ctx.fillStyle = INK; drawNum(ctx, f.time, W - m, base, "right");
     ctx.textAlign = "left";
   }
   ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;

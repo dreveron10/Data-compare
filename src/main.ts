@@ -1835,13 +1835,31 @@ function syncVideo(force = false) {
   }
   if (playing) {
     video.playbackRate = Math.max(0.0625, parseFloat(speedSel.value));
-    if (video.paused) video.play().catch(() => undefined);
+    if (video.paused) video.play().catch(() => {
+      // a browser may refuse to start a video with sound on its own: play it silent rather than not at all
+      if (!video.muted && playing) { video.muted = true; renderVideoSound(); video.play().catch(() => undefined); }
+    });
   } else if (!video.paused) video.pause();
 }
+/** the video plays with its sound unless it was turned off (the choice is remembered) */
+let videoSound = (() => { try { return localStorage.getItem("dc.videosound") !== "0"; } catch { return true; } })();
+function renderVideoSound() {
+  const b = $("video-sound");
+  b.textContent = video.muted ? "Sound off" : "Sound on";
+  b.setAttribute("aria-pressed", String(!video.muted));
+}
+video.muted = !videoSound;
+$("video-sound").addEventListener("click", () => {
+  videoSound = video.muted;
+  video.muted = !videoSound;
+  try { localStorage.setItem("dc.videosound", videoSound ? "1" : "0"); } catch { /* private mode */ }
+});
+video.addEventListener("volumechange", renderVideoSound);
+renderVideoSound();
 function renderVideoState() {
   const has = !!video.src;
   $("video-wrap").hidden = !has;
-  for (const id of ["video-mark", "video-pip", "video-close", "vh-toggle", "vs-toggle"]) $(id).hidden = !has;
+  for (const id of ["video-mark", "video-pip", "video-close", "vh-toggle", "vs-toggle", "video-sound"]) $(id).hidden = !has;
   renderStabControls();
   renderHudControls();
   for (const id of ["video-nudge-m", "video-nudge-p"]) $(id).hidden = !has || videoLift === null;
@@ -1929,6 +1947,31 @@ let hud: HudOptions = hudOptionsFrom((() => {
 let hudSaving: { stop: boolean } | null = null;
 function saveHud() { try { localStorage.setItem("dc.videohud", JSON.stringify({ ...hud, v2: true })); } catch { /* private mode */ } }
 
+/** the widest text each overlay number takes during this flight, in the units on show: the overlay
+ *  keeps that much room for it, so nothing beside it moves when a digit or a minus sign comes or goes */
+let hudSlotCache: { a: Analysis; units: string; slots: Record<HudItem, string> } | null = null;
+function hudSlots(): Record<HudItem, string> {
+  const units = getUnits();
+  if (hudSlotCache && hudSlotCache.a === A && hudSlotCache.units === units) return hudSlotCache.slots;
+  const widest = (arrs: (ArrayLike<number> | undefined)[], unit: string | null, d: number) => {
+    let lo = 0, hi = 0;
+    for (const a of arrs) if (a) for (let j = 0; j < a.length; j++) { const v = a[j]; if (v < lo) lo = v; else if (v > hi) hi = v; }
+    const c = (v: number) => (unit ? conv(v, unit)[0] : v);
+    const digits = Math.max(Math.abs(c(lo)), Math.abs(c(hi))).toFixed(d).length;
+    return (c(lo).toFixed(d).startsWith("-") ? "-" : "") + "0".repeat(digits - (d ? d + 1 : 0)) + (d ? "." + "0".repeat(d) : "");
+  };
+  const lr = flight!.lr!;
+  const slots: Record<HudItem, string> = {
+    alt: widest([A!.altSmooth], "ft", 0),
+    vel: widest([A!.baroVel, lr.velUp], "ft/s", 0),
+    acc: widest([A!.axialAccel], null, 1),
+    roll: widest([A!.rollRate], null, 0),
+    tilt: widest([lr.tilt], null, 0),
+  };
+  hudSlotCache = { a: A!, units, slots };
+  return slots;
+}
+
 /** what the overlay shows at a flight time (which may fall before or after the logs) */
 function hudFrame(time: number): HudFrame | null {
   if (!A || !flight?.lr) return null;
@@ -1937,21 +1980,22 @@ function hudFrame(time: number): HudFrame | null {
   const tc = Math.min(A.tEnd, Math.max(A.tStart, time));
   const i = indexAt(lr.t, tc);
   const descent = tc > A.path.t[A.path.apogeeIdx];
-  const num = (v: number, unit: string, d = 0) => { const [x, u2] = conv(v, unit); return { value: Number.isFinite(x) ? x.toFixed(d) : "-", unit: u2 }; };
+  const slots = hudSlots();
+  const num = (v: number, unit: string, slot: string, d = 0) => { const [x, u2] = conv(v, unit); return { value: Number.isFinite(x) ? x.toFixed(d) : "-", unit: u2, slot }; };
   const values: HudFrame["values"] = {
-    alt: num(A.altSmooth[i], "ft"),
-    vel: num(descent ? A.baroVel[i] : lr.velUp[i], "ft/s"),
-    tilt: descent ? undefined : { value: Number.isFinite(lr.tilt[i]) ? lr.tilt[i].toFixed(0) : "-", unit: "°" },
+    alt: num(A.altSmooth[i], "ft", slots.alt),
+    vel: num(descent ? A.baroVel[i] : lr.velUp[i], "ft/s", slots.vel),
+    tilt: descent ? undefined : { value: Number.isFinite(lr.tilt[i]) ? lr.tilt[i].toFixed(0) : "-", unit: "°", slot: slots.tilt },
   };
   if (hr && A.axialAccel && A.rollRate) {
     const fz = A.hrFrozen;
     if (fz && tc >= fz.t0 && tc <= fz.t1) {
-      values.acc = { value: "no data", unit: "" };
-      values.roll = { value: "no data", unit: "" };
+      values.acc = { value: "no data", unit: "", slot: slots.acc, unitSlot: "g" };
+      values.roll = { value: "no data", unit: "", slot: slots.roll, unitSlot: "°/s" };
     } else {
       const k = indexAt(hr.t, tc);
-      values.acc = { value: A.axialAccel[k].toFixed(1), unit: "g" };
-      values.roll = { value: A.rollRate[k].toFixed(0), unit: "°/s" };
+      values.acc = { value: A.axialAccel[k].toFixed(1), unit: "g", slot: slots.acc };
+      values.roll = { value: A.rollRate[k].toFixed(0), unit: "°/s", slot: slots.roll };
     }
   }
   // the dial turns with the logged roll angle; the sweep needs a real rate
@@ -2111,6 +2155,32 @@ $("vs-zoom").addEventListener("change", (e) => { stab.zoom = parseFloat((e.targe
 $("vs-turn").addEventListener("input", (e) => { stab.turn = parseFloat((e.target as HTMLInputElement).value) || 0; $("vs-turn-v").textContent = `${stab.turn.toFixed(0)}°`; saveStab(); applyStab(); });
 $<HTMLSelectElement>("vs-zoom").innerHTML = STAB_ZOOMS.map((z) => `<option value="${z}">${z === 1 ? "None" : z === 2 ? "2×" : `${z}×`}</option>`).join("");
 
+/** the video's sound as tracks a recorder can take: straight from the video element where the browser
+ *  allows it, otherwise through an audio graph (which then also carries the sound to the speakers) */
+let videoAudio: { ctx: AudioContext; out: MediaStreamAudioDestinationNode } | null = null;
+function videoSoundTracks(): MediaStreamTrack[] {
+  type Cap = HTMLVideoElement & { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream };
+  if (!videoAudio) {
+    try {
+      const v = video as Cap;
+      const tracks = (v.captureStream ? v.captureStream() : v.mozCaptureStream?.())?.getAudioTracks() ?? [];
+      if (tracks.length) return tracks;
+    } catch { /* try the audio graph */ }
+  }
+  try {
+    if (!videoAudio) {
+      const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AC();
+      const src = ctx.createMediaElementSource(video); // once per video element, for good
+      const out = ctx.createMediaStreamDestination();
+      src.connect(out);
+      src.connect(ctx.destination);
+      videoAudio = { ctx, out };
+    }
+    return videoAudio.out.stream.getAudioTracks();
+  } catch { return []; }
+}
+
 /** play the video once from the start and record it with the overlay drawn in */
 async function saveVideoWithHud() {
   if (hudSaving) { hudSaving.stop = true; return; }
@@ -2125,21 +2195,22 @@ async function saveVideoWithHud() {
   cv2.height = Math.round((video.videoHeight * k) / 2) * 2;
   const ctx = cv2.getContext("2d")!;
   const stream = cv2.captureStream(30);
-  // the video's own sound, when the browser can hand it over
-  let audio = false;
-  try {
-    const cap = (video as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream?.();
-    for (const tr of cap?.getAudioTracks() ?? []) { stream.addTrack(tr); audio = true; }
-  } catch { /* picture only */ }
-  const types = audio ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"] : ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  // the video's own sound goes into the file
+  const sound = videoSoundTracks();
+  for (const tr of sound) stream.addTrack(tr);
+  const audio = sound.length > 0;
+  const types = audio
+    ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm", "video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4"]
+    : ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4;codecs=avc1.42E01E", "video/mp4"];
   const mime = types.find((m) => MediaRecorder.isTypeSupported(m));
-  if (!mime) { note.textContent = "This browser can't record WebM video. Chrome, Edge and Firefox can."; return; }
+  if (!mime) { note.textContent = "This browser can't record video here. Chrome, Edge and Firefox can."; return; }
+  const mp4 = mime.startsWith("video/mp4");
   let rec: MediaRecorder;
   try { rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 10_000_000 }); }
   catch { note.textContent = "The recorder would not start in this browser."; return; }
   const chunks: Blob[] = [];
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  const done = new Promise<Blob>((res) => { rec.onstop = () => res(new Blob(chunks, { type: "video/webm" })); });
+  const done = new Promise<Blob>((res) => { rec.onstop = () => res(new Blob(chunks, { type: mp4 ? "video/mp4" : "video/webm" })); });
   const state = { stop: false };
   hudSaving = state;
   renderHudControls(); renderStabControls();
@@ -2161,7 +2232,11 @@ async function saveVideoWithHud() {
     if (f) drawHud(ctx, cv2.width, cv2.height, f, opts);
     return ft;
   };
+  // the sound is recorded at full level whatever the Sound button and the volume say
+  const was = { muted: video.muted, volume: video.volume };
   try {
+    video.muted = false; video.volume = 1;
+    if (videoAudio?.ctx.state === "suspended") await videoAudio.ctx.resume().catch(() => undefined);
     video.playbackRate = 1;
     video.currentTime = 0;
     await new Promise<void>((res) => video.addEventListener("seeked", () => res(), { once: true }));
@@ -2182,12 +2257,13 @@ async function saveVideoWithHud() {
   } finally {
     video.pause();
     if (rec.state !== "inactive") rec.stop();
+    video.muted = was.muted; video.volume = was.volume;
   }
   const blob = await done;
   hudSaving = null;
   renderHudControls(); renderStabControls();
-  note.textContent = `Saved ${(blob.size / 1048576).toFixed(1)} MB as WebM${audio ? " with sound" : ""}. It plays in Chrome and VLC.`;
-  downloadBlob(`${fileSlug(flightTitle())}-video-${stabActive() ? (hud.on ? "stabilized-overlay" : "stabilized") : "overlay"}.webm`, blob);
+  note.textContent = `Saved ${(blob.size / 1048576).toFixed(1)} MB as ${mp4 ? "MP4" : "WebM"}, ${audio ? "with the video's sound" : "without sound: this video has no sound track, or this browser would not hand it over (Chrome and Edge do)"}.${mp4 ? "" : " It plays in Chrome and VLC."}`;
+  downloadBlob(`${fileSlug(flightTitle())}-video-${stabActive() ? (hud.on ? "stabilized-overlay" : "stabilized") : "overlay"}.${mp4 ? "mp4" : "webm"}`, blob);
   syncVideo(true);
 }
 $("vh-save").addEventListener("click", () => void saveVideoWithHud());

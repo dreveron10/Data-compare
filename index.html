@@ -118,7 +118,7 @@
           <h2>Onboard video</h2>
           <div class="muted small" id="video-sub">Load a flight video (RunCam, phone) to play it in sync with the replay. It stays on your computer.</div>
           <div class="video-wrap" id="video-wrap" hidden>
-            <video id="video" playsinline muted controls preload="auto"></video>
+            <video id="video" playsinline controls preload="auto"></video>
             <canvas id="video-hud" aria-hidden="true" hidden></canvas>
           </div>
           <div class="cmp-actions">
@@ -129,6 +129,7 @@
             <button class="btn small-btn" id="video-pip" hidden>Show over 3D</button>
             <button class="btn small-btn" id="vh-toggle" hidden aria-pressed="false" title="Draw altitude, speed, acceleration, roll and more over the video">Data overlay</button>
             <button class="btn small-btn" id="vs-toggle" hidden aria-pressed="false" title="For a camera that looks along the rocket: turns the picture against the roll so the ground holds still">Stabilize</button>
+            <button class="btn small-btn" id="video-sound" hidden aria-pressed="true" title="Turn the video's sound on or off while it plays. A saved video always keeps its sound.">Sound on</button>
             <button class="btn small-btn" id="video-close" hidden>Close</button>
           </div>
           <div id="vh-opts" hidden>
