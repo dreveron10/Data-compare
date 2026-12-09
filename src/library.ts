@@ -116,16 +116,27 @@ export function clearTombstone(id: string) {
   try { localStorage.setItem(TOMB_KEY, JSON.stringify(tombstones().filter((x) => x !== id))); } catch { /* ignore */ }
 }
 
+/** Change a saved entry: read it, apply `change`, write it back. These run one after another, so two
+ *  changes to the same flight (say a weather lookup finishing while it is being deleted) cannot
+ *  overwrite each other. `change` returns the new entry, or null to leave it alone. */
+let updateChain: Promise<unknown> = Promise.resolve();
+export function updateEntry(id: string, change: (e: LibraryEntry) => LibraryEntry | null): Promise<void> {
+  const run = async () => {
+    const e = await getEntry(id);
+    const next = e ? change(e) : null;
+    if (next) await putEntry(next);
+  };
+  const p = updateChain.then(run, run);
+  updateChain = p.catch(() => undefined);
+  return p;
+}
+
 /** Move to the trash; it can be restored for TRASH_DAYS days. */
 export async function trashEntry(id: string) {
-  const e = await getEntry(id);
-  if (e) await putEntry({ ...e, deletedAt: new Date().toISOString() });
+  await updateEntry(id, (e) => ({ ...e, deletedAt: new Date().toISOString() }));
 }
 export async function restoreEntry(id: string) {
-  const e = await getEntry(id);
-  if (!e) return;
-  const { deletedAt: _d, ...rest } = e;
-  await putEntry(rest);
+  await updateEntry(id, (e) => { const { deletedAt: _d, ...rest } = e; return rest; });
 }
 /** Days left before a trashed entry is removed for good. */
 export const trashDaysLeft = (e: LibraryEntry, now = Date.now()) =>

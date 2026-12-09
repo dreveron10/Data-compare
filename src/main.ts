@@ -52,7 +52,7 @@ import { isOpenRocket, parseOpenRocket } from "./parsers/openRocket";
 import { EARTH_ATTRIBUTION } from "./earthAttrib";
 import { evaluate, loadDefaultRecovery, saveDefaultRecovery, type RecoveryConfig } from "./recovery";
 import {
-  deleteEntry, refFlights, setRefFlight, listTrash, restoreEntry, trashDaysLeft, trashEntry, exportBackup, getEntry, importBackup, listEntries, newId, putEntry, requestPersistence, storageUse,
+  deleteEntry, refFlights, setRefFlight, listTrash, restoreEntry, trashDaysLeft, trashEntry, updateEntry, exportBackup, getEntry, importBackup, listEntries, newId, putEntry, requestPersistence, storageUse,
   allEntries, needsUpload, onLibraryChange,
   type LibraryEntry,
 } from "./library";
@@ -64,6 +64,7 @@ import { STD_LAPSE, isaFtFromPa, type Atmosphere, type LapseFit } from "./baroAl
 import { labCompute, labCsv, labLapseFit, lrWithFixedColumn, resampleTo, type LabInput } from "./altLab";
 import { AltLabView, type LabState } from "./altLabView";
 import { STAB_ZOOMS, headingRoll, rollAt, sameSense, stabAngle, stabOptionsFrom, type StabOptions } from "./videoStab";
+import { VideoExportCanceled, VideoExportUnsupported, canExportVideo, exportVideoMp4 } from "./videoExport";
 import { HUD_ITEMS, containRect, drawHud, hudFlash, hudOptionsFrom, type HudFrame, type HudItem, type HudOptions } from "./videoHud";
 
 
@@ -1299,8 +1300,8 @@ async function recoveryChanged() {
   renderDescent();
   renderVehicle();
   if (currentEntryId) {
-    const e = await getEntry(currentEntryId);
-    if (e) await putEntry({ ...e, recovery });
+    const rec = recovery;
+    await updateEntry(currentEntryId, (e) => ({ ...e, recovery: rec }));
   }
 }
 function renderRecoveryTableOnly() {
@@ -1393,8 +1394,8 @@ async function saveLabPrefs() {
   const prefs = { lapse, on: fixOn };
   try { localStorage.setItem(labKey(), JSON.stringify({ ...prefs, padTemp })); } catch { /* private mode */ }
   if (!currentEntryId) return;
-  const e = await getEntry(currentEntryId);
-  if (e) await putEntry({ ...e, padTemp: padTemp ?? undefined, baroFix: prefs });
+  const temp = padTemp ?? undefined;
+  await updateEntry(currentEntryId, (e) => ({ ...e, padTemp: temp, baroFix: prefs }));
 }
 /** on opening a flight: its saved temperature, lapse rate and switch; then the weather lookup if none */
 async function loadPadTemp() {
@@ -1718,8 +1719,8 @@ async function saveMarks() {
   marks.sort((a, b) => a.t - b.t);
   try { localStorage.setItem(marksKey(), JSON.stringify(marks)); } catch { /* full or blocked */ }
   if (currentEntryId) {
-    const e = await getEntry(currentEntryId);
-    if (e) await putEntry({ ...e, marks });
+    const list = marks;
+    await updateEntry(currentEntryId, (e) => ({ ...e, marks: list }));
   }
   renderMarks();
 }
@@ -1821,6 +1822,7 @@ function gpsHud(time: number) {
 const video = $<HTMLVideoElement>("video");
 let videoLift: number | null = null; // video time (s) at liftoff
 let videoUrl: string | null = null;
+let videoFile: File | null = null; // the opened file itself, for the MP4 export
 let videoSyncing = false; // true while we move the video ourselves
 const liftT = () => A?.events.find((e) => e.key === "liftoff")?.t ?? 0;
 function videoTimeFor(flightT: number) { return videoLift === null ? null : videoLift + (flightT - liftT()); }
@@ -1878,6 +1880,7 @@ $<HTMLInputElement>("video-input").addEventListener("change", (e) => {
 function openVideo(f: File) {
   if (videoUrl) URL.revokeObjectURL(videoUrl);
   videoUrl = URL.createObjectURL(f);
+  videoFile = f;
   video.src = videoUrl;
   // reuse a sync saved for this file name on this flight
   const saved = (() => { try { return JSON.parse(localStorage.getItem("dc.videosync") ?? "{}"); } catch { return {}; } })();
@@ -1920,7 +1923,7 @@ $("video-close").addEventListener("click", () => {
   video.removeAttribute("src");
   video.load();
   if (videoUrl) URL.revokeObjectURL(videoUrl);
-  videoUrl = null;
+  videoUrl = null; videoFile = null;
   videoLift = null;
   $("video-wrap").classList.remove("pip");
   $("video-sub").after($("video-wrap"));
@@ -1944,7 +1947,7 @@ let hud: HudOptions = hudOptionsFrom((() => {
     return s;
   } catch { return null; }
 })());
-let hudSaving: { stop: boolean } | null = null;
+let hudSaving: { stop: boolean; direct?: boolean } | null = null;
 function saveHud() { try { localStorage.setItem("dc.videohud", JSON.stringify({ ...hud, v2: true })); } catch { /* private mode */ } }
 
 /** the widest text each overlay number takes during this flight, in the units on show: the overlay
@@ -2049,7 +2052,7 @@ function renderHudControls() {
     $<HTMLSelectElement>("vh-layout").value = hud.layout;
     $<HTMLSelectElement>("vh-size").value = hud.size;
     const save = $<HTMLButtonElement>("vh-save");
-    save.textContent = hudSaving ? "Stop and save" : "Save video with overlay";
+    save.textContent = hudSaving ? (hudSaving.direct ? "Cancel" : "Stop and save") : "Save video with overlay";
     if (!hudSaving) $("vh-note").textContent = videoLift === null
       ? "Mark the liftoff frame first: the overlay needs it to line the data up with the video."
       : A?.hrFrozen ? `Acceleration and roll rate show "no data" from ${(A.hrFrozen.t0 - liftT()).toFixed(1)} s to ${(A.hrFrozen.t1 - liftT()).toFixed(1)} s, where the high-rate log is frozen.` : "";
@@ -2141,7 +2144,7 @@ function renderStabControls() {
     $<HTMLSelectElement>("vs-zoom").value = String(stab.zoom);
     $<HTMLInputElement>("vs-turn").value = String(stab.turn);
     $("vs-turn-v").textContent = `${stab.turn.toFixed(0)}°`;
-    $("vs-save").textContent = hudSaving ? "Stop and save" : "Save stabilized video";
+    $("vs-save").textContent = hudSaving ? (hudSaving.direct ? "Cancel" : "Stop and save") : "Save stabilized video";
     if (!hudSaving) $("vs-note").textContent = videoLift === null
       ? "Mark the liftoff frame first: the stabilizer needs it to line the roll data up with the video."
       : "The picture is turned against the Blue Raven's roll angle, starting at liftoff. If the spin gets faster instead of stopping, press Other direction. It turns the picture only: when the rocket swings under a parachute the view still sways.";
@@ -2181,11 +2184,66 @@ function videoSoundTracks(): MediaStreamTrack[] {
   } catch { return []; }
 }
 
-/** play the video once from the start and record it with the overlay drawn in */
+/** one output frame of a saved video: the picture (stabilized if that is on) with the overlay over it */
+function paintSavedFrame(ctx: CanvasRenderingContext2D, W: number, H: number, drawPicture: (x: number, y: number, w: number, h: number) => void, videoTime: number, lift0: number, opts: HudOptions): number {
+  if (stabActive()) {
+    // the stabilized picture: turned about its centre, the corners left black
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    if (stab.round) { ctx.beginPath(); ctx.arc(0, 0, Math.min(W, H) / 2, 0, Math.PI * 2); ctx.clip(); }
+    ctx.rotate((stabDegAt(videoTime) * Math.PI) / 180);
+    ctx.scale(stab.zoom, stab.zoom);
+    drawPicture(-W / 2, -H / 2, W, H);
+    ctx.restore();
+  } else drawPicture(0, 0, W, H);
+  const ft = liftT() + (videoTime - lift0);
+  const f = opts.on ? hudFrame(ft) : null;
+  if (f) drawHud(ctx, W, H, f, opts);
+  return ft;
+}
+const savedVideoName = (ext: string) => `${fileSlug(flightTitle())}-video-${stabActive() ? (hud.on ? "stabilized-overlay" : "stabilized") : "overlay"}.${ext}`;
+
+/** save the video with the overlay drawn in: straight to MP4 from the file where the browser can,
+ *  otherwise by playing it once and recording it */
 async function saveVideoWithHud() {
   if (hudSaving) { hudSaving.stop = true; return; }
   if (!A || !flight || !video.src || videoLift === null) return;
   const note = hud.on ? $("vh-note") : $("vs-note");
+  let why = "";
+  if (videoFile && canExportVideo()) {
+    pause();
+    const state = { stop: false, direct: true };
+    hudSaving = state;
+    renderHudControls(); renderStabControls();
+    const lift0 = videoLift, opts: HudOptions = { ...hud }, t0 = performance.now();
+    note.textContent = "Making the MP4: starting…";
+    try {
+      await document.fonts.ready;
+      const { blob, sound } = await exportVideoMp4(videoFile, {
+        maxWidth: 1920, state,
+        paint: (ctx, W, H, draw, vt) => { paintSavedFrame(ctx, W, H, draw, vt, lift0, opts); },
+        onProgress: (p) => { note.textContent = `Making the MP4: ${Math.round(p * 100)}%. You can keep using other tabs.`; },
+      });
+      hudSaving = null;
+      renderHudControls(); renderStabControls();
+      note.textContent = `Saved ${(blob.size / 1048576).toFixed(1)} MB as MP4 in ${((performance.now() - t0) / 1000).toFixed(0)} s, ${sound ? "with the video's sound" : "without sound (the video has no sound track that could be read)"}.`;
+      downloadBlob(savedVideoName("mp4"), blob);
+      return;
+    } catch (e) {
+      hudSaving = null;
+      renderHudControls(); renderStabControls();
+      if (e instanceof VideoExportCanceled) { note.textContent = "Stopped. Nothing was saved."; return; }
+      // this file or browser can't go the direct way: fall back to recording
+      why = e instanceof VideoExportUnsupported ? e.message : "The direct MP4 export failed on this video.";
+      console.warn("MP4 export", e);
+    }
+  }
+  await recordVideoWithHud(note, why);
+}
+/** the fallback: play the video once from the start and record it with the overlay drawn in */
+async function recordVideoWithHud(note: HTMLElement, why: string) {
+  if (!A || !flight || !video.src || videoLift === null) return;
   if (typeof MediaRecorder === "undefined" || !video.videoWidth) { note.textContent = "This browser can't record video here. Chrome, Edge and Firefox can."; return; }
   pause();
   // the picture at its own size, up to 1920 wide, even dimensions
@@ -2215,23 +2273,7 @@ async function saveVideoWithHud() {
   hudSaving = state;
   renderHudControls(); renderStabControls();
   const lift0 = videoLift, opts: HudOptions = { ...hud };
-  const paint = () => {
-    if (stabActive()) {
-      // the stabilized picture: turned about its centre, the corners left black
-      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cv2.width, cv2.height);
-      ctx.save();
-      ctx.translate(cv2.width / 2, cv2.height / 2);
-      if (stab.round) { ctx.beginPath(); ctx.arc(0, 0, Math.min(cv2.width, cv2.height) / 2, 0, Math.PI * 2); ctx.clip(); }
-      ctx.rotate((stabDegAt(video.currentTime) * Math.PI) / 180);
-      ctx.scale(stab.zoom, stab.zoom);
-      ctx.drawImage(video, -cv2.width / 2, -cv2.height / 2, cv2.width, cv2.height);
-      ctx.restore();
-    } else ctx.drawImage(video, 0, 0, cv2.width, cv2.height);
-    const ft = liftT() + (video.currentTime - lift0);
-    const f = opts.on ? hudFrame(ft) : null;
-    if (f) drawHud(ctx, cv2.width, cv2.height, f, opts);
-    return ft;
-  };
+  const paint = () => paintSavedFrame(ctx, cv2.width, cv2.height, (x, y, w, h) => ctx.drawImage(video, x, y, w, h), video.currentTime, lift0, opts);
   // the sound is recorded at full level whatever the Sound button and the volume say
   const was = { muted: video.muted, volume: video.volume };
   try {
@@ -2248,7 +2290,7 @@ async function saveVideoWithHud() {
       const step = (now: number) => {
         const ft = paint();
         // the rest of the page follows along, a few times a second
-        if (now - lastSeek > 120) { lastSeek = now; seek(ft); note.textContent = `Recording: ${video.currentTime.toFixed(0)} of ${video.duration.toFixed(0)} s. Keep this tab in front.`; }
+        if (now - lastSeek > 120) { lastSeek = now; seek(ft); note.textContent = `${why ? `${why} Recording it instead` : "Recording"}: ${video.currentTime.toFixed(0)} of ${video.duration.toFixed(0)} s. Keep this tab in front.`; }
         if (video.ended || video.paused || state.stop) { resolve(); return; }
         requestAnimationFrame(step);
       };
@@ -2263,7 +2305,7 @@ async function saveVideoWithHud() {
   hudSaving = null;
   renderHudControls(); renderStabControls();
   note.textContent = `Saved ${(blob.size / 1048576).toFixed(1)} MB as ${mp4 ? "MP4" : "WebM"}, ${audio ? "with the video's sound" : "without sound: this video has no sound track, or this browser would not hand it over (Chrome and Edge do)"}.${mp4 ? "" : " It plays in Chrome and VLC."}`;
-  downloadBlob(`${fileSlug(flightTitle())}-video-${stabActive() ? (hud.on ? "stabilized-overlay" : "stabilized") : "overlay"}.${mp4 ? "mp4" : "webm"}`, blob);
+  downloadBlob(savedVideoName(mp4 ? "mp4" : "webm"), blob);
   syncVideo(true);
 }
 $("vh-save").addEventListener("click", () => void saveVideoWithHud());

@@ -6,6 +6,8 @@ import { strToU8, zipSync } from "fflate";
 
 test.beforeEach(async ({ page }) => {
   await page.route(/arcgisonline|amazonaws/, (r) => r.abort());
+  // no live weather lookups from the tests (the altitude lab test answers them itself)
+  await page.route(/open-meteo\.com/, (r) => r.abort());
   await page.addInitScript(() => localStorage.setItem("dc.toured", "1"));
   page.on("dialog", (d) => d.accept());
 });
@@ -226,7 +228,7 @@ test("video data overlay: draws over the synced video and saves a copy with it",
   await page.selectOption("#vh-layout", "bar");
   const dl = page.waitForEvent("download");
   await page.click("#vh-save");
-  expect((await dl).suggestedFilename()).toMatch(/-video-overlay\.webm$/);
+  expect((await dl).suggestedFilename()).toMatch(/-video-overlay\.(mp4|webm)$/);
   await expect(page.locator("#vh-note")).toContainText("Saved");
 });
 
