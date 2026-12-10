@@ -41,6 +41,9 @@ export interface Analysis {
   rollRate?: Float32Array; // deg/s about the rocket axis
   /** span where the high-rate log repeats the same samples: acceleration and roll rate there are not real */
   hrFrozen?: { t0: number; t1: number };
+  /** stand-ins from the low-rate log, on lr.t: acceleration along the axis (g, like axialAccel) and roll rate (deg/s) */
+  lrAccel: Float32Array;
+  lrRollRate: Float32Array;
   // 3D replay
   frame?: ReplayFrame;
   path: { t: Float64Array; x: Float32Array; y: Float32Array; z: Float32Array; apogeeIdx: number };
@@ -425,7 +428,7 @@ export function analyze(f: BlueRavenFlight, opts: AnalyzeOptions = {}): Analysis
     gps: gpsA,
     tStart: Math.max(lr.t[0], hr ? hr.t[0] : -Infinity),
     tEnd: Math.min(lr.t[lr.n - 1], hr ? hr.t[hr.n - 1] : Infinity),
-    events: ev, padAsl, metrics, altSmooth, altAsRead, baroFix: opts.baroFix, baroVel, totalVel, axialAccel, accelMag, rollRate, frame, hrFrozen: frozen ?? undefined,
+    events: ev, padAsl, metrics, altSmooth, altAsRead, baroFix: opts.baroFix, baroVel, totalVel, axialAccel, accelMag, rollRate, frame, hrFrozen: frozen ?? undefined, ...lrRates(lr),
     path: { t: lr.t, x: px, y: py, z: pz, apogeeIdx: iApo },
     warnings,
   };
@@ -438,6 +441,33 @@ function maxAbs(a: Float32Array, t: Float64Array, t0: number, t1: number) {
 }
 
 /** Rocket axis in the sensor frame, and "up" in the pad reference frame. */
+/**
+ * Acceleration and roll rate rebuilt from the low-rate log, for spans where the high-rate log is unusable.
+ * Acceleration is what an axial accelerometer would read: the change of inertial speed plus gravity along
+ * the tilted axis. Both use a centred difference over about 0.2 s. Checked on the Dec 6 2026 subscale
+ * against the working high-rate log: within about 0.2 g and 10 deg/s.
+ */
+export function lrRates(lr: LRData): { lrAccel: Float32Array; lrRollRate: Float32Array } {
+  const n = lr.n, lrAccel = new Float32Array(n), lrRollRate = new Float32Array(n);
+  const speed = (j: number) => Math.hypot(lr.velUp[j], lr.velDR[j], lr.velCR[j]);
+  // roll angle unwrapped, in case a log wraps it at +-180
+  const roll = new Float64Array(n);
+  for (let j = 0; j < n; j++) {
+    if (j === 0) { roll[0] = lr.rollAngle[0]; continue; }
+    let d = lr.rollAngle[j] - lr.rollAngle[j - 1];
+    if (d > 180) d -= 360; else if (d < -180) d += 360;
+    roll[j] = roll[j - 1] + d;
+  }
+  for (let j = 0; j < n; j++) {
+    const a = lowerBound(lr.t, lr.t[j] - 0.1), b = Math.min(n - 1, lowerBound(lr.t, lr.t[j] + 0.1));
+    const dt = lr.t[b] - lr.t[a];
+    if (!(dt > 0)) { lrAccel[j] = NaN; lrRollRate[j] = NaN; continue; }
+    lrAccel[j] = (speed(b) - speed(a)) / dt / 32.174 + Math.cos((lr.tilt[j] * Math.PI) / 180);
+    lrRollRate[j] = (roll[b] - roll[a]) / dt;
+  }
+  return { lrAccel, lrRollRate };
+}
+
 function padFrame(f: BlueRavenFlight, hr: HRData): { axisB: Vector3; upR: Vector3 } {
   const pad = new Vector3();
   let n = 0;

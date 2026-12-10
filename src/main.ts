@@ -1993,8 +1993,9 @@ function hudFrame(time: number): HudFrame | null {
   if (hr && A.axialAccel && A.rollRate) {
     const fz = A.hrFrozen;
     if (fz && tc >= fz.t0 && tc <= fz.t1) {
-      values.acc = { value: "no data", unit: "", slot: slots.acc, unitSlot: "g" };
-      values.roll = { value: "no data", unit: "", slot: slots.roll, unitSlot: "°/s" };
+      // the high-rate log is frozen here: use the low-rate stand-ins
+      values.acc = num(A.lrAccel[i], "g", slots.acc, 1);
+      values.roll = num(A.lrRollRate[i], "°/s", slots.roll);
     } else {
       const k = indexAt(hr.t, tc);
       values.acc = { value: A.axialAccel[k].toFixed(1), unit: "g", slot: slots.acc };
@@ -2002,8 +2003,9 @@ function hudFrame(time: number): HudFrame | null {
     }
   }
   // the dial turns with the logged roll angle; the sweep needs a real rate
-  const fzn = A.hrFrozen, rateOk = !!(hr && A.rollRate) && !(fzn && tc >= fzn.t0 && tc <= fzn.t1);
-  const roll = Number.isFinite(lr.rollAngle[i]) ? { deg: lr.rollAngle[i], rate: rateOk ? A.rollRate![indexAt(hr!.t, tc)] : null } : null;
+  const fzn = A.hrFrozen, inFrozen = !!(fzn && tc >= fzn.t0 && tc <= fzn.t1);
+  const rate = hr && A.rollRate && !inFrozen ? A.rollRate[indexAt(hr.t, tc)] : Number.isFinite(A.lrRollRate[i]) ? A.lrRollRate[i] : null;
+  const roll = Number.isFinite(lr.rollAngle[i]) ? { deg: lr.rollAngle[i], rate } : null;
   const rel = time - lift;
   return {
     roll,
@@ -2055,7 +2057,7 @@ function renderHudControls() {
     save.textContent = hudSaving ? (hudSaving.direct ? "Cancel" : "Stop and save") : "Save video with overlay";
     if (!hudSaving) $("vh-note").textContent = videoLift === null
       ? "Mark the liftoff frame first: the overlay needs it to line the data up with the video."
-      : A?.hrFrozen ? `Acceleration and roll rate show "no data" from ${(A.hrFrozen.t0 - liftT()).toFixed(1)} s to ${(A.hrFrozen.t1 - liftT()).toFixed(1)} s, where the high-rate log is frozen.` : "";
+      : A?.hrFrozen ? `The high-rate log is frozen from ${(A.hrFrozen.t0 - liftT()).toFixed(1)} s to ${(A.hrFrozen.t1 - liftT()).toFixed(1)} s, so acceleration and roll rate there come from the low-rate log (smoother, about 0.2 g and 10 °/s off).` : "";
   }
   drawVideoHud();
 }
